@@ -1,2 +1,184 @@
-# blind-verdict-court
-블라인드 결정장애 재판소 (Blind Verdict Court) — GenRank.com API v2 기반 블라인드 1:1 대결 &amp; 판결 영수증 서비스
+# 🧾 블라인드 결정장애 재판소 (Blind Verdict Court)
+
+> **GenRank.com 개발 트랙 공모전 2027 출품작** — 둘 중 끌리는 쪽만 고르면, GenRank.com의 실제 AI 종합 순위표와 내 취향이 얼마나 맞는지 **감열지 판결 영수증**으로 판정해 주는 블라인드 1:1 재판소.
+
+- **라이브 데모 (Fly.io Sprite)**: <https://blind-verdict-capkp.sprites.app>
+
+- **한 줄 소개**: 카테고리를 고르고 순위를 모른 채 4~6번 “가 vs 나”를 고르면, 내 1위 브랜드의 실제 GenRank.com 순위·점수·전주 대비 변화와 **AI 순응도 %**, 라운드별 반란 내역이 영수증으로 나옵니다.
+- **핵심 데이터**: GenRank.com API v2 한국어 인덱스(`language=ko`, 측정 주 `2026-12-27` 주, 방법론 `v7.3`)의 실제 순위 응답. 화면의 모든 순위·점수·변동은 API 응답에서만 나오며 코드에 박아 둔 값이 없습니다.
+- **출처**: 화면 곳곳과 영수증에 **`출처: GenRank.com`** + 측정 주 + 방법론 버전을 표기하고, 데이터가 나온 곳마다 `https://www.genrank.com/ko-kr/c/{key}`, `https://www.genrank.com/ko-kr/e/{slug}`, `https://www.genrank.com/ko-kr/q/{slug}` 링크를 답니다.
+
+---
+
+## 1. 어떻게 동작하나
+
+1. **바로 시작**: 홈(`/`)에 오늘의 법정(날짜별로 도는 대표 카테고리)이 첫 대결부터 열려 있습니다. 튜토리얼 벽 없음.
+2. **블라인드 대진표**: 카테고리별 GenRank.com 이번 주 상위 20개 브랜드에서 **상위 3위·중위 4~10위·후보 11~20위**를 섞어(2·2·나머지) 대진표를 만듭니다.
+   - 1회전: 두 브랜드 중 하나를 고름
+   - 2회전부터: 앞서 내가 지켜 낸 **챔피언** vs 한 번도 보지 못한 **도전자**
+   - 총 `라운드 + 1`개 브랜드, `rounds`는 4~6(기본 5)
+   - 순위·점수는 재판 중 절대 노출되지 않습니다. `/api/bracket` 응답에도 `rank`/`score`/`previous_rank` 필드가 없습니다.
+3. **판정 (POST `/api/verdict`)**: 선택은 `a`/`b` 문자열(예: `ababa`)로만 보내고, 서버가 같은 대진표를 다시 만들어 실제 순위와 채점합니다.
+   - **AI 순응도 %** = 둘 중 GenRank.com 순위가 더 높은(숫자가 작은) 브랜드를 고른 라운드 수 ÷ 전체 라운드 수 × 100
+   - 더 낮은 순위를 고르면 **반란**(+순위차)으로 기록
+   - 마지막까지 남은 브랜드가 **블라인드 1위**, 그 브랜드의 `rank`, `score`, `rank_delta = previous_rank − rank`(양수 = 상승)를 표시
+   - AI 순응도에 따라 6단계 판정: `알고리즘과 한몸`(≥99) · `알고리즘 우등생`(≥70) · `균형 감각자`(≥50) · `묘한 반골`(≥30) · `AI가 모르는 고수`(≥10) · `역대급 반란군`(그 외)
+4. **영수증**: 서버 렌더 HTML(`receipt_html`)을 그대로 보여 주고, 같은 내용을 **Canvas PNG로 저장**(`영수증 PNG 저장`)할 수 있습니다. 모든 수치 옆에 GenRank.com 링크가 붙습니다.
+5. **같은 대진표 도전**: 대진표 번호(`seed`)가 같으면 상대·순서가 똑같이 재현됩니다. `/vs/{category}?seed=…&pick=…&by=…`로 도전장을 보내면 친구도 같은 대진표로 재판하고, 두 사람의 1위를 GenRank 순위 기준으로 견줍니다(`/api/verdict`의 `rival`).
+6. **공유·재방문**: 모든 결과는 `/r/{category}?seed=…&pick=…` 주소로 재현되는 SSR 페이지이며, 이 브라우저에 `localStorage`로 **내 판결 기록**이 쌓입니다(서버 저장 없음).
+
+---
+
+## 2. 빠른 시작
+
+```bash
+cd work/genrank-blind-court
+export GENRANK_API_KEY=grk_...            # 절대 저장소에 커밋하지 마세요
+export PORT=8000                          # 선택 (기본 8000)
+export PUBLIC_BASE_URL=http://localhost:8000   # canonical / og:url / sitemap 기준 주소
+python3 server.py
+# -> http://localhost:8000
+```
+
+- **의존성 없음**: Python 3.10+ 표준 라이브러리만 사용(`http.server.ThreadingHTTPServer`). npm 빌드 없음, 외부 CDN/폰트 요청 없음.
+- **OG 이미지**: Pillow와 한글 폰트(`NotoSerifCJKkr`/`NotoSansCJKkr`, `/usr/share/fonts/pickle-hwp` 등)가 있으면 `/og.png`(1200×630)를 생성하고, 없으면 같은 구성의 `/og.svg`로 자동 대체합니다.
+
+### 환경 변수
+
+| 변수 | 필수 | 설명 |
+| --- | --- | --- |
+| `GENRANK_API_KEY` | 실데이터 사용 시 | GenRank.com API v2 키(`grk_…`). **서버 프로세스 안에서만** 읽고, 로그·HTML·JS·캐시 메타·응답 어디에도 내보내지 않습니다. |
+| `PORT` | 아니오 | 수신 포트(기본 `8000`). |
+| `PUBLIC_BASE_URL` | 배포 시 | canonical, `og:url`, `og:image`, `sitemap.xml`, 공유 링크의 기준 주소(예: `https://blind-court.example.com`). |
+| `HOST` | 아니오 | 바인딩 호스트(기본 `0.0.0.0`). 로컬만 쓰려면 `127.0.0.1`. |
+
+### API 키 없이 로컬에서 보기 (fixture 모드)
+
+`GENRANK_API_KEY`가 없으면 서버는 `data/categories.json`과 `data/rankings/*.json`(이미 받아 둔 실제 API 응답 샘플, 6개 카테고리)만 읽는 **fixture 모드**로 뜹니다. 홈·대표 카테고리 6곳·영수증·도전장·검색은 그대로 동작하고, 샘플이 없는 카테고리·브랜드·질문 페이지는 “API 키가 있어야 열립니다”라는 한국어 안내를 보여 줍니다. `data/` 폴더는 `.gitignore` 대상이라 저장소에는 포함되지 않습니다(용어·약관: 대량 원본 데이터를 저장소에 올리지 않음).
+
+---
+
+## 3. 사용하는 GenRank.com API v2 엔드포인트
+
+모든 호출은 서버에서만 일어나며 `Authorization: Bearer $GENRANK_API_KEY` 헤더와 `language=ko`를 붙입니다. (근거: <https://www.genrank.com/api/v2/docs.md>)
+
+| # | 메서드 · 경로 | 쓰는 곳 | 캐시 파일(`data/cache/`) | 재확인 주기 |
+| --- | --- | --- | --- | --- |
+| 1 | `GET /categories?language=ko&limit=1000` | 카테고리 인덱스(검색·대진표·sitemap·재판 가능 여부 판정) | `categories_ko.json` | 6시간 (`ETag`/`If-None-Match`) |
+| 2 | `GET /categories/{key}/rankings?language=ko&limit=20` | 카테고리별 대진표·실제 TOP 20·영수증 채점·OG 카드 | `rankings_{key}_ko.json` | 30분마다 + **새 측정 주가 완료되면 즉시** |
+| 3 | `GET /entities/{slug}/overview?language=ko` | 브랜드 페이지 `/e/{slug}` (카테고리 순위·4주 추이·동시 언급·질문·출처) | `entity_{hash}_ko.json` | 30분 |
+| 4 | `GET /questions/{slug}/results?language=ko` | 질문 페이지 `/q/{slug}` (AI 서비스별 답변에서 뽑힌 브랜드·인용) | `question_{hash}_ko.json` | 6시간 |
+| 5 | `GET /runs?language=ko&weeks=2` | 최신 **완료** 측정 주 확인 → 주간 갱신 판단 | `runs_ko_w2.json` | 10분 |
+| 6 | `GET /models?language=ko` | 푸터 “측정 패널 6곳” 표기(실패해도 페이지는 정상) | `models_ko.json` | 6시간 |
+
+### 캐시 · 갱신 · 한도 정책 (`genrank_client.py`)
+
+- **디스크 캐시**: 성공 응답을 `ETag`·`fetched_at`·`checked_at`·`week_start`와 함께 `data/cache/`(git-ignored)에 저장. 재확인이 필요할 때 `If-None-Match`를 보내 **304**면 본문을 다시 쓰지 않습니다.
+- **주간 갱신**: `/runs`에서 가장 최근 `status=completed`인 한국어 전국 주(週)를 읽고, 캐시된 랭킹의 `week_start`가 그보다 오래되면 TTL(30분)을 기다리지 않고 곧바로 다시 읽습니다. 측정이 `running`이면 완료된 이전 주를 그대로 보여 줍니다.
+- **한도 존중**: 분당 한도(`X-RateLimit-Limit`, 대회용 30/분)를 클라이언트가 지킵니다. `429`를 받으면 `Retry-After`를 따르고, 일일/월간 한도(`QUOTA_EXCEEDED`)면 `retry_after_seconds`(또는 `retry_at`)까지 네트워크 호출을 멈춥니다.
+- **장애 시 캐시 우선**: 429·5xx·네트워크 오류 때 캐시가 있으면 캐시를 보여 주고(`last_stale=True`), 캐시가 없으면 화면에 한국어 오류 상태를 띄웁니다.
+- **키 보호**: 키는 `os.environ.get("GENRANK_API_KEY")`로만 읽고, `Authorization` 헤더에만 들어갑니다. 로그는 경로만 기록합니다(쿼리·헤더 없음). `/api/health`는 `has_api_key: true/false`만 노출합니다.
+- **조용한 로컬 대체**: API가 불가능하고 같은 카테고리의 로컬 샘플이 있으면 그 샘플로 데모가 유지됩니다.
+
+---
+
+## 4. 라우트
+
+### 페이지 (전부 서버 렌더 HTML + 페이지별 `title`/`description`/`canonical`/OG/Twitter)
+
+| 경로 | 내용 |
+| --- | --- |
+| `/` | 오늘의 법정(날짜별 대표 카테고리 즉시 플레이), 대표/추가 법정 칩, 전체 카테고리 검색, 이번 주 실제 TOP 20 미리보기, 내 판결 기록(localStorage), 재판 규칙 |
+| `/c/{category_key}` | 카테고리 SSR 페이지: 즉시 재판 시작 + 실제 TOP 20(각 행에 `/e/{slug}`와 GenRank 링크) + 하위 카테고리 + 출처 |
+| `/e/{entity_slug}` | 브랜드 SSR 페이지: `overview`의 카테고리별 순위·4주 추이·동시 언급 브랜드·자주 나오는 질문 + 그 카테고리 재판 CTA |
+| `/q/{question_slug}` | 질문 SSR 페이지: AI 서비스별 답변에서 뽑힌 브랜드 순서·인용 출처 + 카테고리 재판 CTA |
+| `/vs/{category_key}?seed=…&pick=…&by=…` | 같은 대진표 도전장 페이지(도전자의 1위·순위·순응도 표시, 결정론적 같은 대진표) |
+| `/r/{category_key}?seed=…&pick=…` | 영수증 SSR 페이지(공유용 OG 포함, PNG 저장·링크 복사·도전장) |
+| 오류 페이지 | 400(잘못된 영수증 주소) · 404(카테고리/브랜드/질문 없음) · 410(제거된 항목) · 429(한도) · 503(장애·키 없음) — 모두 한국어 안내 + `noindex` |
+
+### JSON API
+
+| 경로 | 설명 |
+| --- | --- |
+| `GET /api/health` | `{ok, mode, has_api_key, latest_week, methodology_version, categories_cached, playable_categories, rankings_cached, …}` — 키 자체는 노출하지 않음 |
+| `GET /api/categories?q=&limit=&offset=` | 재판 가능 카테고리(레벨 2+ · 브랜드 8+ · 질문 1+) 검색·목록. `q`는 이름·영문명·키·1위 브랜드명 매칭 |
+| `GET /api/bracket?category=…&seed=…&rounds=4|5|6` | 결정론적 **블라인드** 대진표(이름만, 순위/점수 미포함) |
+| `POST /api/verdict` | `{category, seed, rounds, picks:"ababa", rival?:{pick, by}}` → 채점 JSON + `receipt_html` + `actions_html` |
+
+### SEO · 메타 · 에셋
+
+- `/robots.txt` — `User-agent: * / Allow: / / Sitemap: {base}/sitemap.xml` (색인 차단 없음)
+- `/sitemap.xml` — `/`, 재판 가능한 모든 `/c/{key}`(약 620개), 캐시된 랭킹의 `/e/{slug}` 상위 브랜드
+- `/og.png` (`/og.svg` 대체) — 1200×630 신문 지면 + 감열지 영수증 카드. `?t=home|category|entity|question|receipt|vs&…`로 문구가 바뀝니다
+- `/favicon.svg`, `/static/style.css`, `/static/app.js`
+- 모든 응답에 `Content-Security-Policy`(self-only, inline script/style 불허), `X-Content-Type-Options`, `X-Frame-Options: DENY`, `Referrer-Policy`
+
+---
+
+## 5. 디자인 노트 (AI 슬롭 회피)
+
+- **팔레트**: 크림 지면 `#F6F2EA`, 감열지 `#FFFEFA`, 먹 `#171614`, 흐린 먹 `#5E5A52`, 괘선 `#CFC7B8`, 주홍 고무인 `#C83E2B`(판정·선택·강조만), 짙은 숲색 `#1E3A2F`(상승·순응 표시만).
+- **타이포**: 제목·판정은 한국어 세리프(`Noto Serif KR` → `Noto Serif CJK KR` → `Nanum Myeongjo` → `Batang`), 본문은 산세리프(`Pretendard` → `Apple SD Gothic Neo` → `Noto Sans KR` → `Malgun Gothic`), 순위·점수·날짜·영수증 행은 모노(`Noto Sans Mono CJK KR` …) + `tabular-nums`. **외부 CDN 폰트 요청 없음.**
+- **없는 것**: 보라/파랑 그라데이션, 네온, 글래스모피즘, 이모지 아이콘, 왼쪽 색 띠 카드, 빈말 마케팅 문구(“AI 기반”, “한눈에”, “인사이트”, “스마트한”).
+- **있는 것**: 신문 판형 마스트헤드(인장 `判` + 이중 괘선), 잉크 테두리·오프셋 그림자 버튼(가/나), 감열지 영수증(점선 구분선·찢긴 톱니 하단·바코드·-4° 회전 고무인 스탬프), 라운드별 `택/대` 표찰과 `순응/반란 +N` 태그, 390px 모바일 단일 열 레이아웃.
+- **접근성**: 실제 `<button>`/`<a>`, 키보드 `1/2`·`←/→`·`A/B` 선택, `aria-live` 라운드 안내, `prefers-reduced-motion` 존중, `:focus-visible` 주홍 테두리.
+
+---
+
+## 6. 테스트
+
+```bash
+cd work/genrank-blind-court
+python3 -m unittest discover -s tests -v
+# 또는
+python3 -m unittest tests.test_court -v
+python3 -m unittest tests.test_server -v
+```
+
+- `tests/test_court.py` (27개): 대진표 결정론·티어 배분(4/5/6라운드)·블라인드 페이로드(순위/점수 미노출)·채점 수학(AI 순응도·반란·순위차)·`rank_delta = previous_rank − rank`·6단계 판정 경계·공유 링크 왕복·도전자 대결·시드/픽 검증.
+- `tests/test_server.py` (42개): 가짜 전송기(`FakeTransport`)로 실제 HTTP 서버를 띄워 **모든 페이지의 SSR 메타/OG/canonical/출처 텍스트**, `/robots.txt`, `/sitemap.xml`, `/og.png|svg`, API 검증·오류(400/404/410/422/429/503/네트워크)·`ETag` 304·**새 측정 주 감지 시 즉시 재확인**·429 시 캐시 대체·fixture 모드, 그리고 **가짜 센트리 키가 어떤 응답 본문·헤더에도 없는지**를 검사합니다. 실제 GenRank.com 쿼터는 쓰지 않습니다.
+- 샘플 데이터(`data/categories.json`, `data/rankings/*.json`)는 `.gitignore` 대상이라, 저장소를 새로 받은 환경에서는 해당 테스트가 자동으로 건너뛰어집니다.
+- **실서버 E2E**(실제 API 키 + Chromium/Playwright, 1280×800 · 390×844):
+  ```bash
+  GENRANK_API_KEY=grk_... python3 scripts/e2e_check.py
+  ```
+  홈에서 5라운드 완주 → 영수증 렌더 → PNG 다운로드 → 링크/도전장 복사 → 도전장 페이지에서 재대결(대결 결과 표시) → `/r/` SSR → 카테고리·브랜드·질문·오류 페이지·모바일 뷰포트 가로 넘침·콘솔 오류를 점검하고, 스크린샷과 `screenshots/e2e-report.json`을 남깁니다. (Chromium이 없는 환경에서는 브라우저 점검만 건너뛰고 HTTP 점검은 그대로 수행합니다.)
+
+---
+
+## 7. 프로젝트 구조
+
+```
+genrank-blind-court/
+├── server.py            # ThreadingHTTPServer: 라우팅, SSR, JSON API, robots/sitemap/og/static
+├── templates.py         # 모든 HTML 페이지 + 영수증 컴포넌트 (CSP 안전, 인라인 스타일/스크립트 없음)
+├── court.py             # 시드 대진표 생성, 픽 재생, 채점, 판정 문구, 공유 링크
+├── genrank_client.py    # GenRank API v2 클라이언트 (디스크 캐시·ETag·주간 갱신·한도·fixture)
+├── og.py                # /og.png (Pillow) · /og.svg 동적 OG 카드
+├── static/style.css     # 신문+감열지 디자인 시스템
+├── static/app.js        # 재판 플레이, Canvas 영수증 PNG, 검색, localStorage 기록
+├── scripts/e2e_check.py # 실서버 + Playwright E2E 점검
+├── tests/               # test_court.py · test_server.py · fixtures/(단일 응답 샘플 2개)
+├── data/                # (git-ignored) 로컬 샘플 categories.json, rankings/*.json, cache/
+├── .env.example
+└── .gitignore           # .env, *.pyc, __pycache__/, data/cache/, data/categories.json, data/rankings/
+```
+
+## 8. 배포 메모
+
+- 단일 프로세스면 충분합니다: `GENRANK_API_KEY`, `PORT`, `PUBLIC_BASE_URL` 환경 변수를 주입하고 `python3 server.py`.
+- 장기 실행 서버라면 `data/cache/`를 영구 볼륨에 두면 재시작 뒤에도 캐시·ETag가 유지됩니다(없어도 동작).
+- `PUBLIC_BASE_URL`을 반드시 실제 공개 주소로 설정하세요(OG 이미지·canonical·sitemap·공유 링크에 사용).
+- 키는 저장소·이미지·클라이언트 어디에도 넣지 않습니다.
+
+## 9. 출처와 라이선스
+
+- 순위·점수·질문·답변·인용 등 모든 GenRank.com 데이터의 출처는 **GenRank.com**이며, 데이터를 보여 주는 모든 화면·영수증에 `출처: GenRank.com`과 측정 주(`2026-12-27` 주), 방법론(`v7.3`), 해당 GenRank.com 페이지 링크를 표시합니다.
+- 이 서비스는 GenRank.com이 운영하거나 보증하지 않는 별도 출품작이며, 브랜드를 근거 없이 깎아내리거나 순위를 품질·매출 순위처럼 단정하지 않습니다. AI 종합 순위는 참고 지표로만 표기합니다.
+- GenRank.com 데이터 이용 조건: <https://www.genrank.com/terms#data-license> · API 문서: <https://www.genrank.com/api/v2/docs.md>
+
+---
+
+### English summary
+
+**Blind Verdict Court** (live demo: <https://blind-verdict-capkp.sprites.app>) is a zero-dependency Python (stdlib) SSR web app for the GenRank.com 2027 developer contest. Users pick between two brands ("가 vs 나") in a seeded, blind 4–6 round gauntlet built from the real GenRank.com API v2 Korean category rankings (top-3 / mid 4–10 / dark-horse 11–20 mix). Ranks and scores stay hidden until the end, when the server grades every pick against real `rank` / `score` / `previous_rank` rows and stamps a thermal-paper **verdict receipt**: blind #1 pick, real rank + rank delta, **AI compliance %**, round-by-round upsets, source links to `genrank.com/ko-kr/c/{key}` and `/e/{slug}`, measurement week and methodology version. Receipts export to PNG via Canvas, are reproducible by URL (`/r/{key}?seed=..&pick=..`), and friends can replay the exact bracket (`/vs/{key}?seed=..&pick=..&by=..`) with a head-to-head result. The GenRank.com API key is read only from `os.environ["GENRANK_API_KEY"]` on the server, never logged or sent to the browser. Responses are cached on disk with ETag revalidation and refreshed as soon as a new weekly run is `completed` (`/runs`). Run: `GENRANK_API_KEY=grk_... PORT=8000 PUBLIC_BASE_URL=... python3 server.py`. Tests: `python3 -m unittest discover -s tests -v`.

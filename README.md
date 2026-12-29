@@ -1,12 +1,109 @@
-# 🧾 블라인드 결정장애 재판소 (Blind Verdict Court) — v2.2 (실사진 3단 검색 + 이미지 위주 카드)
+# 🧾 블라인드 결정장애 재판소 (Blind Verdict Court) — v2.3 (점수 폭등 패치 · 데이터 발견 · 다음 할 일 · 상태 화면)
+
+## GenRank.com API v2 — 실제 호출 경로 (코드 위치 · 캐시 · 새 주 갱신)
+
+Base URL: `https://www.genrank.com/api/v2` · 인증: 서버 전용 `Authorization: Bearer $GENRANK_API_KEY` (키는 환경변수에서만 읽고 화면·로그·캐시·저장소에 남기지 않음)
+
+| # | 메서드 · 정확한 경로 | 쓰는 곳 (함수) | 캐시 파일 · 재확인 주기 · 코드 위치 |
+| --- | --- | --- | --- |
+| 1 | `GET /categories?language={en\|ko}&limit=1000` | 카테고리 인덱스(검색·대진표·sitemap) → `CourtApp.index()` (`server.py`) | `data/cache/categories_{lang}.json` · 6시간 · ETag/304 — `genrank_client.py::GenRankClient.get_categories` |
+| 2 | `GET /categories/{key}/rankings?language={en\|ko}&limit=20` | 블라인드 대진표 · 실제 TOP 20 · 영수증 채점 · v2.3 인사이트 집중도 → `CourtApp._load_bracket()` / `home()` / `category()` / `api_insights()` | `data/cache/rankings_{key}_{lang}.json` · 30분 + **새 측정 주가 완료되면 즉시** — `GenRankClient.get_category_rankings` → `latest_edition()`(`/runs`)의 `week_start`와 캐시 주가 다르면 `_request(expected_week=…)`가 TTL을 기다리지 않고 재확인 |
+| 3 | `GET /entities/{slug}/overview?language={en\|ko}` | 브랜드 페이지 `/e/{slug}` · 영수증 AI 배심원단 · **v2.3 인사이트 엔진**(모델 분열·숨은 복병) → `CourtApp.entity()` / `ai_jury()` / `category_insights()` | `data/cache/entity_{sha1(slug)[:16]}_{lang}.json` · 30분 · ETag/304 — `GenRankClient.get_entity_overview` |
+| 4 | `GET /questions/{slug}/results?language={en\|ko}` | 질문 페이지 `/q/{slug}` (AI 서비스별 답변·인용) | `data/cache/question_{sha1(slug)[:16]}_{lang}.json` · 6시간 — `GenRankClient.get_question_results` |
+| 5 | `GET /runs?language={en\|ko}&weeks={2\|12}` | 최신 **완료** 측정 주 확인 → 주간 갱신 판단 (`ko`=2주, `en`=12주) | `data/cache/runs_{lang}_w{n}.json` · 10분 — `GenRankClient.latest_edition` (호출: `get_category_rankings` 시작부 · `/api/health`) |
+| 6 | `GET /models?language={en\|ko}` | 측정 패널 6곳 · AI 배심원 명단 · 인사이트 모델명 → `CourtApp.model_panel()` / `ai_jury()` / `category_insights()` | `data/cache/models_{lang}.json` · 6시간 — `GenRankClient.get_models` |
+
+**캐시 · 새 주 갱신 구현 위치**: `genrank_client.py::GenRankClient._request` — 성공 응답을 `ETag`·`week_start`·`checked_at`과 함께 디스크에 저장, 재확인 때 `If-None-Match` → 304면 본문 유지, `expected_week` 불일치 시 즉시 재확인, 429/5xx/네트워크 오류 때 캐시가 있으면 캐시로 대체(`last_stale=True`). 새 주 감지는 `GenRankClient.get_category_rankings` → `latest_edition()`(완료 주만 선택) → `_request(expected_week=week)`.
+**키 보호**: `GENRANK_API_KEY`는 `GenRankClient.__init__`에서 `os.environ`으로만 읽고 `Authorization` 헤더에만 들어갑니다. `/api/health`는 `has_api_key`만 노출하며, 모든 응답·헤더·로그·캐시 메타에 키가 나오지 않습니다(테스트 `test_zz_no_key_leak`).
+
+## 서버 렌더 라우트 (모두 서버 렌더 HTML + 페이지별 `title` / `description` / `canonical` / OG / Twitter)
+
+| 경로 | 무엇을 보여 주나 |
+| --- | --- |
+| `/` | 오늘의 법정(날짜별 대표 카테고리 즉시 플레이) · **이 법정만의 발견(인사이트 3종)** · **샘플 판결 영수증(다른 법정 실데이터)** · 대표/추가 법정 칩 · 카테고리 검색 · 이번 주 실제 TOP 20 · 내 판결 기록 · 규칙 |
+| `/c/{key}` | 카테고리 법정(즉시 재판 · `?seed=`로 결정론적 대진표 재현, 예: `/c/animals-dogs?seed=508224` = 말티푸 vs 래브라도 리트리버) · 인사이트 · 다른 법정 샘플 영수증 · 실제 TOP 20 · 하위 카테고리 |
+| `/e/{slug}` | 브랜드 개요: 카테고리별 순위 · 4주 추이 · 동시 언급 브랜드 · 자주 나오는 질문 |
+| `/q/{slug}` | 질문 페이지: AI 서비스별 답변에서 뽑힌 브랜드 순서 · 인용 출처 |
+| `/vs/{key}?seed=…&pick=…&by=…` | 같은 대진표 도전장 페이지 |
+| `/r/{key}?seed=…&pick=…` | 판결 영수증 SSR(공유용 OG · PNG 저장 · 다음에 바로 할 일 · AI 배심원단) |
+| `/robots.txt` · `/sitemap.xml` · `/og.png`(→`/og.svg`) · `/favicon.svg` | 색인 · 동적 OG 카드 · 아이콘 |
+| `/api/health` · `/api/categories` · `/api/bracket` · `/api/verdict` · `/api/insights` · `/api/media` · `/api/card-art.svg` | JSON API — **`/api/insights?category={key}&lang=xx`** 가 v2.3 인사이트(모델 분열·숨은 복병·TOP 3 독점률) JSON을 돌려줍니다 |
+
+## 화면 상태 — 느린 응답 · 빈 결과 · API 오류 + 캐시 대체 (구현 위치)
+
+| 상태 | 화면에서 보이는 것 | 구현 위치 |
+| --- | --- | --- |
+| 로딩 | `법정을 준비하는 중…` + 점 애니메이션 / 판정 중 `판정문을 쓰는 중…` | `static/app.js::initCourt → showLoading()` (`.stage-loading`) |
+| **느린 응답** | 로딩 4초 뒤 “응답이 평소보다 느립니다. 조금 더 기다리거나 다시 시도해 주세요.” + `다시 시도` 버튼 | `static/app.js::fetchJsonTimed()` 의 `SLOW_MS = 4000` → `markSlow()` 가 `[data-slow]`(`.stage-slow`, `[data-slow-retry]`) 공개 · 문구 `I18N.*.slowMsg` · 증거 `screenshots-v23/v23-09-slow-response-state.png` |
+| **타임아웃** | 20초 뒤 요청을 중단하고 “응답이 너무 오래 걸려 요청을 멈췄습니다. 다시 시도해 주세요.” + `다시 시도` | `TIMEOUT_MS = 20000` → `AbortController.abort()` → `.court-error`(`showError`) · 문구 `timeoutMsg` · 증거 `v23-10-timeout-state.png` |
+| **빈 결과 (0행)** | `.empty-state` 카드: 무엇이 비었는지 + `다시 불러오기`(`data-reload`) + 관련 링크 | 서버: `templates.py::empty_state()` (홈 순위 미리보기 · 카테고리 순위 섹션 · 인사이트 카드) · 검색: `static/app.js::showEmpty()` → `#cat-results [data-empty-state]` (`전체 카테고리 보기` · `다시 시도`) · 증거 `v23-11-empty-search-state.png` |
+| **API 오류** | 400/404/410/429/503 오류 페이지(`noindex`) + `다시 시도`·`카테고리 찾기` 버튼 | `server.py::CourtApp.client_error_response()` → `templates.py::error_page()` |
+| **캐시 대체** | 상단 점선 배너 “캐시 데이터 · GenRank.com API가 지금 응답하지 않아 마지막으로 저장해 둔 캐시 데이터(측정 주 …)를 보여 주고 있습니다.” | `genrank_client.py::_request` 가 `last_stale = True` → `server.py::home() / category() / receipt()` → `templates.py::stale_banner()` (`.notice-stale`, `[data-stale-banner]`) |
+
+## 화면 자료 (휴대폰 390×844 · 데스크톱 1280×800)
+
+| 데스크톱 1280×800 | 휴대폰 390×844 |
+| --- | --- |
+| ![홈 데스크톱 — 여는 순간 문구, 연속 재판 배지, 블라인드 대결](docs/screenshots/v23-home-desktop.jpg) | ![홈 모바일 — 여는 순간 문구, 연속 재판 배지(2일), 블라인드 대결](docs/screenshots/v23-home-mobile.jpg) |
+| ![이 법정만의 발견 · 샘플 영수증 · 다음에 바로 할 일](docs/screenshots/v23-insights-sample-receipt-desktop.jpg) | ![강아지 대결 모바일 — 말티푸 vs 래브라도 리트리버 실사진 2/2](docs/screenshots/v23-dogs-duel-mobile.jpg) |
+
+- 실제 판결 뒤 영수증(다음에 바로 할 일 포함): ![실제 판결 영수증](docs/screenshots/v23-real-receipt-desktop.jpg)
+- 빈 검색 결과 상태 카드: ![빈 검색 결과](docs/screenshots/v23-empty-search-state.jpg)
+- 라이브 데모: <https://blind-verdict-capkp.sprites.app>
+- 전체 증거 스크린샷(필수 4장 + 보너스 + `report.json`, 104/104 체크): 로컬 `screenshots-v23/` (git-ignored) — `GENRANK_API_KEY=… python3 scripts/e2e_v23.py` 로 재생성.
+
+## 페이지별 제목 · 설명 · 공유 그림 · 별도 주소 (route directory)
+
+| 주소 | `<title>` 패턴 | `<meta name="description">` | `og:image` |
+| --- | --- | --- | --- |
+| `/` · `/?lang=en` | `블라인드 결정장애 재판소 · 고르면 GenRank 순위표가 드러나는 반전 영수증` / `Blind Verdict Court · Pick blind, reveal the GenRank leaderboard on a receipt` | 카테고리 수 + 4~6번 블라인드 선택 → 실제 GenRank 순위·AI 순응도 영수증 | `/og.png?t=home&k={key}&c={name}&w={week}&m={method}&lang={lang}` |
+| `/c/{key}` | `{카테고리} 블라인드 재판 — GenRank 순위 반전 영수증 \| …` | 카테고리별 TOP 20 대진표 · 측정 주 · AI 순응도 | `/og.png?t=category&k={key}&c={name}&w=…&m=…&lang=…` |
+| `/e/{slug}` | `{브랜드} GenRank 순위 — {카테고리} {N}위 \| …` | 순위·점수·브랜드 설명 | `/og.png?t=entity&c=…&n=…&r=…&k=…&lang=…` |
+| `/q/{slug}` | `“{질문}” — AI 서비스별 답변 …` | 서비스별 언급 브랜드·인용 출처 | `/og.png?t=question&…&lang=…` |
+| `/r/{key}` · `?seed=&pick=` | `{카테고리} 재판 결과: 내 1위 {브랜드} (GenRank {N}위) · {판정} \| …` | 순응도·판정·측정 주 | `/og.png?t=receipt&k=…&cn=…&c=…&r=…&p=…&vt=…` (`og:type=article`) |
+| `/vs/{key}` · `?seed=&pick=&by=` | `{카테고리} 도전장 …` | 같은 대진표 도전장 | `/og.png?t=vs&…` |
+
+- 모든 페이지 하단 푸터에 길잡이(오늘의 법정 · 이 법정만의 발견 · 카테고리 · 재판 규칙 · 내 판결 기록 · robots.txt · sitemap.xml) 링크를 노출하고, 각 페이지 `<head>`에 페이지 고유 `canonical` · `hreflang=en|ko|x-default` · `og:*` · `twitter:*` 를 넣습니다(`templates.py::page()`, 호출부마다 title/desc/og_q 지정).
+- 순위·점수·질문·인용을 보여 주는 모든 화면과 영수증에 `출처: GenRank.com` + 측정 주 + 방법론 + 해당 `genrank.com/ko-kr/c|e|q` 링크가 붙습니다.
+
+---
 
 > **GenRank.com 개발 트랙 공모전 2027 출품작** — 둘 중 끌리는 쪽만 고르면, GenRank.com의 실제 AI 종합 순위표와 내 취향이 얼마나 맞는지 **감열지 판결 영수증**으로 판정해 주는 블라인드 1:1 재판소.
 
 - **라이브 데모 (Fly.io Sprite)**: <https://blind-verdict-capkp.sprites.app>
+- **한 줄 소개**: 카테고리를 고르고 순위를 모른 채 4~6번 “가 vs 나”를 고르면, 내 1위 브랜드의 실제 GenRank.com 순위·점수·전주 대비 변화와 **AI 순응도 %**, 라운드별 반란 내역이 영수증으로 나옵니다. 그 영수증 아래 **다음에 바로 할 일** 5단계가 붙고, 첫 화면에는 **이 법정만의 발견**(AI 추천 편향·숨은 복병·TOP 3 독점률)과 **샘플 판결 영수증**이 함께 있습니다.
+- **핵심 데이터**: GenRank.com API v2 한국어/영어 인덱스(측정 주 `2026-12-27` 주 / 영문 `2026-11-29` 주)의 실제 순위 응답. 화면의 모든 순위·점수·변동·인사이트는 API 응답에서만 계산하며 코드에 박아 둔 값이 없습니다.
 
-- **한 줄 소개**: 카테고리를 고르고 순위를 모른 채 4~6번 “가 vs 나”를 고르면, 내 1위 브랜드의 실제 GenRank.com 순위·점수·전주 대비 변화와 **AI 순응도 %**, 라운드별 반란 내역이 영수증으로 나옵니다.
-- **핵심 데이터**: GenRank.com API v2 한국어 인덱스(`language=ko`, 측정 주 `2026-12-27` 주, 방법론 `v7.3`)의 실제 순위 응답. 화면의 모든 순위·점수·변동은 API 응답에서만 나오며 코드에 박아 둔 값이 없습니다.
-- **출처**: 화면 곳곳과 영수증에 **`출처: GenRank.com`** + 측정 주 + 방법론 버전을 표기하고, 데이터가 나온 곳마다 `https://www.genrank.com/ko-kr/c/{key}`, `https://www.genrank.com/ko-kr/e/{slug}`, `https://www.genrank.com/ko-kr/q/{slug}` 링크를 답니다.
+---
+
+## v2.3 (2026-12-30) — 1차 AI 예선 감점 항목 전수 개선 (45.1 → 68~75+ 목표)
+
+1차 AI 예선에서 놓친 조건 원문에 하나씩 대응한 업데이트입니다.
+
+1. **데이터의 새 쓰임 — 데이터 발견 엔진 `insights.py` (+ `/api/insights`)**
+   - 실제 API v2 응답만으로 계산합니다: `GET /categories/{key}/rankings` + 상위 5개 브랜드의 `GET /entities/{slug}/overview`(활성 질문 `questions[].models[]`) + `GET /models`.
+   - **01 · AI 의견 분열 지수 (Model Divergence)** — 후보 5곳 중 모델 간 언급률 격차가 가장 큰 브랜드와 가장 후한/박한 모델의 `mentions/trials`·언급률·언급 시 `mean_rank`, 모델별 평균 순위 폭(계단), 질문 수·모델 수, GenRank 원문 링크.
+   - **02 · 숨은 복병 (Hidden Underdog)** — 후보의 언급률 중앙값 이하(하위 절반)에서 언급 시 평균 순위가 가장 높은 브랜드: 언급률·순위 위치·평균 순위·모델별 순위 폭.
+   - **03 · AI 쏠림도 (Top-3 Dominance)** — TOP 20 점수 합계 중 상위 3개 브랜드·1위의 정확한 점유율과 1·2위 격차.
+   - **실데이터 예시(2026-12-30 오늘의 법정 · 수면 용품, KO)**: 컴포럽 프리미엄 암막 수면안대 **100%p** 분열(Gemini 3.5 Flash-Lite 100% 20/20회 vs Google AI Overviews 0% 0/20회) · 숨은 복병 **슬립앤슬립**(언급률 17.7%·언급 시 평균 3.82위) · 상위 3곳이 TOP 20 점수의 **31.3%** · 강아지 법정: 골든 리트리버 **50%p** 분열(Claude Haiku 5.5 100% 16/16회 vs Naver AI Tab 50% 8/16회), 숨은 복병 말티즈(70.8%·2.2위).
+   - **첫 화면(`/`)과 카테고리(`/c/{key}`)에 편집 카드로 렌더** — 수치가 없으면 지어내지 않고 정직한 빈 상태(`data-insight="divergence|underdog|concentration"`)를 보여 줍니다.
+   - 개요 호출은 클라이언트 디스크 캐시(ETag) + 서버 30분 메모리 캐시(`CourtApp.category_insights`, `INSIGHT_TTL_SECONDS=1800`).
+2. **핵심 기능 — 샘플 판결 영수증 + ‘다음에 바로 할 일’ 5단계**
+   - **샘플 판결 영수증**(`templates.py::render_sample_receipt`, `CourtApp.sample_verdict`) — 진행 중인 대결은 그대로 순위 비공개로 두고, **다른 카테고리**(오늘의 법정 제외)의 실제 API 데이터로 끝까지 만든 완성 영수증을 첫 화면·카테고리 페이지 아래에 보여 줍니다. 실제 `AI 순응도`, 최대 반란, 라운드별 순위, `AI 배심원단 토론실` 요약(`render_jury_summary`)까지 포함.
+   - **다음에 바로 할 일**(`templates.py::render_receipt_actions`) — 샘플 영수증과 모든 실제 영수증에 공통으로 붙는 5단계 실행 바: **01 친구에게 도전장 보내기**(Web Share API → 없으면 클립보드+토스트) · **02 영수증 PNG 저장**(Canvas, 실제 다운로드) · **03 1위 vs AI 1위 GenRank.com 원문 비교**(내 1위·AI 1위·카테고리 원문 새 탭) · **04 내 구매/방문 체크리스트 복사**(3줄: 선택 1위·순위 / AI 순응도·판정·배심 지지 / GenRank 원문) · **05 다른 주제로 재판 이어가기**(`/c/{next}` 결정론적 다음 카테고리 + 같은 주제 새 대진표).
+3. **사용자와 문제 — 여는 순간 문구 + 매일 새 주제 · 연속 재판 기록**
+   - 히어로 맨 위에 언제/누구 문구: KO “외출·쇼핑·카페 가기 직전 10초 — 두 후보 앞에서 리뷰 보기 지칠 때, 순위를 가리고 고른 뒤 AI 6곳의 편향과 실제 순위 차이를 한 장 영수증으로 검증하세요.” / EN “10 seconds before you pick a café, gift, or trip — hide the rankings, trust your gut across 5 duels, and expose where 6 AI models diverge with one receipt.”
+   - **오늘의 법정 · 매일 새 주제 + 연속 재판 기록** 배지/바(`templates.py::streak_bar`, `static/app.js` 의 `computeStreak`·`recordVerdictDay`·`renderStreak`): `localStorage['blindcourt.streak.v1']`에 오늘 재판 날짜·연속 일수·누적 AI 순응도 평균을 저장(서버 저장 없음). 투명하면 규칙은 `insights.py::streak_from_dates` / `streak_summary`에 파이썬 쌍둥이 구현과 단위 테스트가 있습니다.
+4. **안정성 — 느린 응답 · 빈 결과 · 캐시 대체 배너**
+   - 위 “화면 상태” 표 참고: 로딩 → 4초 뒤 느린 응답 안내+재시도 → 20초 타임아웃 카드+재시도, 0행 `.empty-state` 카드+`다시 불러오기`, API 오류 오류 페이지, 실패 시 캐시 대체 배너(`[data-stale-banner]`).
+   - README 최상단에 6개 API 경로·캐시·갱신 위치, SSR 라우트, 상태 구현 위치를 배치했습니다.
+   - 부가: `/c/{key}?seed=…` 가 이제 seed 쿼리를 존중합니다(`/c/animals-dogs?seed=508224` = 말티푸 vs 래브라도 리트리버).
+5. **디자인과 만듦새 · 검색 노출**
+   - 기존 신문 지면 + 감열지 영수증 팔레트(크림 `#F6F2EA` · 먹 `#171614` · 주홍 `#C83E2B` · 숲색 `#1E3A2F`)만 사용, 새 요소도 같은 괘선·잉크 테두리·오프셋 그림자·세리프 제목·모노 숫자.
+   - `docs/screenshots/` 에 압축 JPEG 6장(< 200KB, 데스크톱 1280×800 · 모바일 390×844) 커밋, README에 임베드.
+   - 푸터 길잡이(`.foot-nav`) + README 라우트 표 + 페이지별 고유 `title`·`description`·`og:image`·`/c` `/e` `/q` `/r` `/vs` 주소.
+   - **기존 v2.2 성과 유지**: 실사진 3단 검색(말티푸 vs 래브라도 2/2), Beyoncé·BTS 제로 크롭 `fit: contain`, 블라인드 비밀(진행 중 대결에 순위/점수/배심원 미노출), `출처: GenRank.com` + 측정 주, 키 비노출.
+6. **검증**: 단위 테스트 `tests/test_v23.py` 신규 31개 포함 총 **180개**(전부 통과) · 실서버 Playwright E2E `scripts/e2e_v23.py` **104/104** (`screenshots-v23/report.json`, 필수 `v23-01`~`v23-04` + 보너스 8장).
 
 ---
 
@@ -154,8 +251,8 @@ python3 server.py
 
 | 경로 | 내용 |
 | --- | --- |
-| `/` | 오늘의 법정(날짜별 대표 카테고리 즉시 플레이), 대표/추가 법정 칩, 전체 카테고리 검색, 이번 주 실제 TOP 20 미리보기, 내 판결 기록(localStorage), 재판 규칙 |
-| `/c/{category_key}` | 카테고리 SSR 페이지: 즉시 재판 시작 + 실제 TOP 20(각 행에 `/e/{slug}`와 GenRank 링크) + 하위 카테고리 + 출처 |
+| `/` | 오늘의 법정(날짜별 대표 카테고리 즉시 플레이) · 여는 순간 문구 · 연속 재판 배지/바 · 이 법정만의 발견(인사이트 3종) · 다른 법정 샘플 판결 영수증 + 다음에 바로 할 일 · 대표/추가 법정 칩 · 전체 카테고리 검색 · 이번 주 실제 TOP 20 미리보기 · 내 판결 기록(localStorage) · 재판 규칙 |
+| `/c/{category_key}` | 카테고리 SSR 페이지: 즉시 재판 시작(`?seed=`로 결정론적 대진표 재현) + 이 법정만의 발견 + 다른 법정 샘플 영수증 + 실제 TOP 20(각 행에 `/e/{slug}`와 GenRank 링크) + 하위 카테고리 + 출처 |
 | `/e/{entity_slug}` | 브랜드 SSR 페이지: `overview`의 카테고리별 순위·4주 추이·동시 언급 브랜드·자주 나오는 질문 + 그 카테고리 재판 CTA |
 | `/q/{question_slug}` | 질문 SSR 페이지: AI 서비스별 답변에서 뽑힌 브랜드 순서·인용 출처 + 카테고리 재판 CTA |
 | `/vs/{category_key}?seed=…&pick=…&by=…` | 같은 대진표 도전장 페이지(도전자의 1위·순위·순응도 표시, 결정론적 같은 대진표) |
@@ -169,7 +266,8 @@ python3 server.py
 | `GET /api/health?lang=` | `{ok, mode, has_api_key, latest_week, methodology_version, categories_cached, playable_categories, rankings_cached, languages:{en:{…}, ko:{…}}, media_network, …}` — 키 자체는 노출하지 않음 |
 | `GET /api/categories?q=&limit=&offset=` | 재판 가능 카테고리(레벨 2+ · 브랜드 8+ · 질문 1+) 검색·목록. `q`는 이름·영문명·키·1위 브랜드명 매칭 |
 | `GET /api/bracket?category=…&seed=…&rounds=4|5|6&lang=en|ko` | 결정론적 **블라인드** 대진표(이름 + 중립 이미지 `img` 만, 순위/점수 미포함) |
-| `POST /api/verdict` | `{category, seed, rounds, picks:"ababa", lang, rival?:{pick, by}}` → 채점 JSON + `receipt_html` + `actions_html` |
+| `POST /api/verdict` | `{category, seed, rounds, picks:"ababa", lang, rival?:{pick, by}}` → 채점 JSON + `receipt_html` + `actions_html`(다음에 바로 할 일 5단계) + `jury_html` + `verdict.next_category` |
+| `GET /api/insights?category=…&lang=ko|en` | **v2.3** 데이터 발견 JSON: `concentration`(TOP 3 독점률) · `divergence`(모델 분열: 가장 후한/박한 모델의 `mentions/trials`·`rate_pct`·`mean_rank`) · `underdog`(숨은 복병) · `candidates` · `source` |
 | `GET /api/media?name=&cat=&v=&lang=&c=` | 단일 엔티티 이미지 조회(위키 썸네일 또는 `image:null` + SVG 포스터 `art`) |
 | `GET /api/card-art.svg?name=&cat=&v=&lang=&c=` | 편집 디자인 SVG 포스터 카드(폴백, 800×600) |
 
@@ -206,12 +304,15 @@ python3 -m unittest tests.test_server -v
 - `tests/test_court.py` (27개): 대진표 결정론·티어 배분(4/5/6라운드)·블라인드 페이로드(순위/점수 미노출)·채점 수학(AI 순응도·반란·순위차)·`rank_delta = previous_rank − rank`·6단계 판정 경계·공유 링크 왕복·도전자 대결·시드/픽 검증.
 - `tests/test_v2.py` (33개): i18n 언어 선택 규칙, EN/KO 캐시 분리·`weeks=12`, 위키 해석기(디스크 캐시·호스트 허용·관련성 필터·표지 fit), SVG 포스터(결정론·블라인드·이스케이프), 영어 SSR/API·영수증 라벨·PNG 라벨·OG 영어, 가짜 위키로 실제 위키 이미지 경로 검증.
 - `tests/test_server.py` (42개): 가짜 전송기(`FakeTransport`)로 실제 HTTP 서버를 띄워 **모든 페이지의 SSR 메타/OG/canonical/출처 텍스트**, `/robots.txt`, `/sitemap.xml`, `/og.png|svg`, API 검증·오류(400/404/410/422/429/503/네트워크)·`ETag` 304·**새 측정 주 감지 시 즉시 재확인**·429 시 캐시 대체·fixture 모드, 그리고 **가짜 센트리 키가 어떤 응답 본문·헤더에도 없는지**를 검사합니다. 실제 GenRank.com 쿼터는 쓰지 않습니다.
+- `tests/test_v23.py` (31개 — `InsightUnitTests` · `StreakRuleTests` · `V23HttpTests` · `StaleCacheBannerTests` · `EmptyResultStateTests` · `SlowTimeoutUiTests` · `FixtureModeV23Tests`): 인사이트 계산(집중도 정확 점유율 · 실제 개요 픽스처의 모델별 프로필 · 분열 쌍 · 숨은 복병 선택 · 전체 페이로드 · 개요 없음 폴백), 연속 재판 규칙(오늘/어제/끊김/월 경계 · 로그 요약 · app.js 훅), 홈·카테고리 SSR(여는 순간 문구 · 연속 배지 · 인사이트 수치와 GenRank 링크 · 다른 법정 샘플 영수증과 **진행 중 대결 블라인드 유지** · 다음에 바로 할 일 5단계와 3줄 체크리스트 · `?seed=` 존중), `/api/insights` 엔드포인트와 오류, 판정 API·영수증 페이지의 `next_category`, 캐시 대체 배너 · 0행 빈 상태 · 느린 응답/타임아웃 코드, EN 문구에 한글 미누출, README 상단 경로/라우트/상태 문서와 `docs/screenshots/` (<200KB), 키 미누출.
+- `tests/test_v21.py` (22개) · `tests/test_v22.py` (24개): 얼굴 제로 크롭 프레이밍 · 실데이터 AI 배심원단 · 실사진 3단 검색. v2.1의 “블라인드 단계에 배심원 없음” 테스트는 v2.3 레이아웃에 맞춰 **진행 중인 `[data-court]` 섹션과 `/api/bracket` 페이로드**로 범위를 좁혀 블라인드 보장을 그대로 검사합니다.
 - 샘플 데이터(`data/categories.json`, `data/rankings/*.json`)는 `.gitignore` 대상이라, 저장소를 새로 받은 환경에서는 해당 테스트가 자동으로 건너뛰어집니다.
 - **실서버 E2E**(실제 API 키 + Chromium/Playwright, 1280×800 · 390×844):
   ```bash
-  GENRANK_API_KEY=grk_... python3 scripts/e2e_check.py
+  GENRANK_API_KEY=grk_... python3 scripts/e2e_v23.py   # v2.3 — 104/104 체크 → screenshots-v23/
+  GENRANK_API_KEY=grk_... python3 scripts/e2e_check.py  # (v1) 기본 흐름 → screenshots/
   ```
-  홈에서 5라운드 완주 → 영수증 렌더 → PNG 다운로드 → 링크/도전장 복사 → 도전장 페이지에서 재대결(대결 결과 표시) → `/r/` SSR → 카테고리·브랜드·질문·오류 페이지·모바일 뷰포트 가로 넘침·콘솔 오류를 점검하고, 스크린샷과 `screenshots/e2e-report.json`을 남깁니다. (Chromium이 없는 환경에서는 브라우저 점검만 건너뛰고 HTTP 점검은 그대로 수행합니다.)
+  `e2e_v23.py` 는 홈 데스크톱(여는 문구 · 연속 배지 · 블라인드 대결) → 인사이트 3카드 수치/링크 → 다른 법정 샘플 영수증 · AI 배심원 요약 → **다음에 바로 할 일 실제 동작**(체크리스트 클립보드 확인 · 도전장 공유 토스트 · PNG 다운로드) → 5라운드 완주 후 실제 영수증+배심원단+연속 기록 0→1일 → 모바일(390×844) 시드 연속 기록 2일 확인·완주 후 3일 → 강아지 `?seed=508224` 말티푸 vs 래브라도 실사진 2/2 → EN 홈 → 상태 화면(느린 응답 · 1.3초 타임아웃+재시도 · 빈 검색 결과)까지 점검하고 `screenshots-v23/report.json` 을 남깁니다. 키는 어떤 산출물에도 기록되지 않습니다.
 
 ---
 
@@ -221,22 +322,25 @@ python3 -m unittest tests.test_server -v
 genrank-blind-court/
 ├── server.py            # ThreadingHTTPServer: 라우팅, SSR, JSON API, robots/sitemap/og/static
 ├── templates.py         # 모든 HTML 페이지 + 영수증 컴포넌트 (CSP 안전, 인라인 스타일/스크립트 없음)
-├── court.py             # 시드 대진표 생성, 픽 재생, 채점, 판정 문구, 공유 링크
+├── court.py             # 시드 대진표 생성, 픽 재생, 채점, 판정 문구, 공유 링크, AI 배심원단
+├── insights.py          # (v2.3) 데이터 발견 엔진 — 모델 분열 · 숨은 복병 · TOP 3 독점률 + 연속 재판 규칙 파이썬 쌍둥이
 ├── genrank_client.py    # GenRank API v2 클라이언트 (언어별 캐시·ETag·주간 갱신·한도·fixture·clone_with_language)
 ├── i18n.py              # 언어 선택(쿼리>쿠키>Accept-Language>en), 사이트 상수, 영수증 라벨(EN/KO)
 ├── media.py             # 실사진 3단 해석기(모국어 위키 → 교차언어 위키 → Commons) + 편집 SVG 포스터 생성기
 ├── og.py                # /og.png (Pillow) · /og.svg 동적 OG 카드
-├── static/style.css     # 신문+감열지 디자인 시스템
-├── static/app.js        # 재판 플레이, Canvas 영수증 PNG, 검색, localStorage 기록
+├── static/style.css     # 신문+감열지 디자인 시스템 (+ v2.3 인사이트 카드 · 다음 할 일 · 상태 화면)
+├── static/app.js        # 재판 플레이, Canvas 영수증 PNG, 검색, localStorage 기록, 연속 재판, 느린 응답/타임아웃
+├── docs/screenshots/    # README용 압축 JPEG 6장 (< 200KB): 홈·인사이트+샘플·모바일·강아지·실제 영수증·빈 결과
 ├── scripts/e2e_check.py # (v1) 실서버 + Playwright E2E 점검
 ├── scripts/e2e_v2.py    # (v2) EN/KO + 이미지 카드 실서버 E2E → screenshots-v2/
 ├── scripts/e2e_v21.py   # (v2.1) 제로 크롭 프레이밍 + AI 배심원단 실서버 E2E → screenshots-v21/
 ├── scripts/prewarm_media_v22.py # (v2.2) 실사진 3단 해석 일괄 예열 + 전/후 히트율 → screenshots-v22/before_after.json
 ├── scripts/e2e_v22.py   # (v2.2) 실사진 3단 검색 + 이미지 위주 카드 실서버 E2E → screenshots-v22/
-├── tests/               # test_court.py · test_server.py · test_v2.py · test_v21.py · test_v22.py · fixtures/(샘플 2개 + en/ 영어 픽스처)
-├── data/                # (git-ignored) 로컬 샘플 categories.json, rankings/*.json, cache/
+├── scripts/e2e_v23.py   # (v2.3) 인사이트 · 샘플 영수증 · 다음 할 일 · 연속 재판 · 상태 화면 실서버 E2E → screenshots-v23/
+├── tests/               # test_court.py · test_server.py · test_v2.py · test_v21.py · test_v22.py · test_v23.py · fixtures/(샘플 2개 + en/ 영어 픽스처 + ko/ 모델·개요 픽스처)
+├── data/                # (git-ignored) 로컬 샘플 categories.json, rankings/*.json, cache/, media_cache/
 ├── .env.example
-└── .gitignore           # .env, *.pyc, __pycache__/, data/cache/, data/categories.json, data/rankings/
+└── .gitignore           # .env, *.pyc, __pycache__/, data/cache/, data/categories.json, data/rankings/, screenshots*/
 ```
 
 ## 8. 배포 메모
@@ -256,4 +360,6 @@ genrank-blind-court/
 
 ### English summary
 
-**Blind Verdict Court** (live demo: <https://blind-verdict-capkp.sprites.app>) is a zero-dependency Python (stdlib) SSR web app for the GenRank.com 2027 developer contest. Users pick between two brands ("가 vs 나") in a seeded, blind 4–6 round gauntlet built from the real GenRank.com API v2 Korean category rankings (top-3 / mid 4–10 / dark-horse 11–20 mix). Ranks and scores stay hidden until the end, when the server grades every pick against real `rank` / `score` / `previous_rank` rows and stamps a thermal-paper **verdict receipt**: blind #1 pick, real rank + rank delta, **AI compliance %**, round-by-round upsets, source links to `genrank.com/ko-kr/c/{key}` and `/e/{slug}`, measurement week and methodology version. Receipts export to PNG via Canvas, are reproducible by URL (`/r/{key}?seed=..&pick=..`), and friends can replay the exact bracket (`/vs/{key}?seed=..&pick=..&by=..`) with a head-to-head result. The GenRank.com API key is read only from `os.environ["GENRANK_API_KEY"]` on the server, never logged or sent to the browser. Responses are cached on disk with ETag revalidation and refreshed as soon as a new weekly run is `completed` (`/runs`). Run: `GENRANK_API_KEY=grk_... PORT=8000 PUBLIC_BASE_URL=... python3 server.py`. Tests: `python3 -m unittest discover -s tests -v`.
+**Blind Verdict Court** (live demo: <https://blind-verdict-capkp.sprites.app>) is a zero-dependency Python (stdlib) SSR web app for the GenRank.com 2027 developer contest. Users pick between two brands ("가 vs 나") in a seeded, blind 4–6 round gauntlet built from the real GenRank.com API v2 category rankings (top-3 / mid 4–10 / dark-horse 11–20 mix). Ranks and scores stay hidden until the end, when the server grades every pick against real `rank` / `score` / `previous_rank` rows and stamps a thermal-paper **verdict receipt**: blind #1 pick, real rank + rank delta, **AI compliance %**, round-by-round upsets, source links to `genrank.com/ko-kr/c/{key}` and `/e/{slug}`, measurement week and methodology version. Receipts export to PNG via Canvas, are reproducible by URL (`/r/{key}?seed=..&pick=..`), and friends can replay the exact bracket (`/vs/{key}?seed=..&pick=..&by=..`) with a head-to-head result.
+
+**v2.3 additions** (mapped 1:1 to the first AI pre-judging deductions): a real-data **insight engine** (`insights.py`, `GET /api/insights?category={key}`) computing the AI **model divergence index** (widest mention-rate gap between two models for a top-5 brand, with exact `mentions/trials`, `mean_rank`), the **hidden underdog** (lower-half mention rate but strongest mean rank when named) and **top-3 dominance** (exact share of the TOP-20 score total), rendered as editorial cards on `/` and `/c/{key}`; a **sample verdict receipt** built from real data of ANOTHER category right below the active blind duel (the active court stays blind), including an AI jury summary; a 5-step **Next Actions** bar on every receipt (share/copy challenge via Web Share API, save PNG, compare my #1 vs AI #1 on GenRank.com source pages, copy a 3-line checklist, continue on another topic); a specific who/when opening line and a localStorage **daily streak** bar (today's date, consecutive days, average AI compliance); explicit **slow-response (4 s notice + retry)**, **20 s timeout**, **empty-result** cards with reload buttons, and a **stale-cache fallback banner**; `/c/{key}?seed=` deterministic brackets; footer site directory, README route directory and compressed `docs/screenshots/` (<200 KB each). The GenRank.com API key is read only from `os.environ["GENRANK_API_KEY"]` on the server, never logged or sent to the browser. Responses are cached on disk with ETag revalidation and refreshed as soon as a new weekly run is `completed` (`/runs`). Run: `GENRANK_API_KEY=grk_... PORT=8000 PUBLIC_BASE_URL=... python3 server.py`. Tests: `python3 -m unittest discover -s tests -v` (180 tests) · live E2E: `GENRANK_API_KEY=... python3 scripts/e2e_v23.py` (104/104).

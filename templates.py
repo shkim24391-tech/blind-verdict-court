@@ -284,6 +284,18 @@ def footer(ctx: dict, *, week: str | None = None, methodology: str | None = None
     contest = _t(lang, "GenRank.com contest", "GenRank.com 공모전")
     terms = _t(lang, "Data usage", "데이터 이용 안내")
     sitemap = _t(lang, "Sitemap", "사이트맵")
+    # v2.3: visible footer navigation — confirms one route per page kind:
+    # / · /c/{key} · /e/{slug} · /q/{slug} · /r/{key} · /vs/{key} · /robots.txt · /sitemap.xml
+    nav_items = [
+        ("/", _t(lang, "Today's court", "오늘의 법정")),
+        ("/#discovery", _t(lang, "Insights", "이 법정만의 발견")),
+        ("/#categories", _t(lang, "Categories", "카테고리")),
+        ("/#rules", _t(lang, "Rules", "재판 규칙")),
+        ("/#my-log", _t(lang, "My verdicts", "내 판결 기록")),
+        ("/robots.txt", "robots.txt"),
+        ("/sitemap.xml", sitemap),
+    ]
+    foot_nav = " · ".join(f'<a href="{_e(href)}">{_e(label)}</a>' for href, label in nav_items)
     return f"""<footer class="foot" id="site-foot">
   <div class="foot-grid">
     <div class="foot-attrib">
@@ -293,6 +305,7 @@ def footer(ctx: dict, *, week: str | None = None, methodology: str | None = None
     <div class="foot-notes">
       <p>{_e(notes)}</p>
       {panel}
+      <nav class="foot-nav" aria-label="{_t(lang, "Site directory", "사이트 길잡이")}">{foot_nav}</nav>
       <p class="foot-links"><a href="https://www.genrank.com/ko-kr/contest" target="_blank" rel="noopener">{_e(contest)}</a> · <a href="https://www.genrank.com/terms#data-license" target="_blank" rel="noopener">{_e(terms)}</a> · <a href="/sitemap.xml">{_e(sitemap)}</a></p>
     </div>
   </div>
@@ -605,33 +618,158 @@ def render_receipt(verdict: dict, *, base: str = "") -> str:
 </div>"""
 
 
+def _checklist_text(verdict: dict) -> str:
+    """3-line plain-text checklist for notes/chat: pick, rank + AI backing, source link."""
+    lang = verdict.get("lang") or "ko"
+    cat = verdict["category"]
+    cat_name = cat.get("name") or cat.get("name_ko") or cat.get("key") or ""
+    champ = verdict["champion"]
+    total = champ.get("total") or cat.get("total") or ""
+    score = champ.get("score")
+    jury = verdict.get("jury") or {}
+    tally = jury.get("tally") or {}
+    panel_n = int(tally.get("panel") or 0)
+    backed = int(tally.get("backed") or 0)
+    dissent = int(tally.get("dissent") or 0)
+    if jury.get("grounded") == "per_model" and panel_n:
+        backing = _t(
+            lang,
+            f"AI jury {backed}/{panel_n} backed, {dissent} dissent",
+            f"AI 배심원 {panel_n}명 중 {backed}명 지지 · {dissent}명 반대",
+        )
+    else:
+        backing = _t(lang, "AI jury: aggregate leaderboard only", "AI 배심원: 종합 순위표만 인용")
+    champ_name = champ.get("name") or ""
+    rank = champ.get("rank")
+    pct = verdict["ai_compliance_pct"]
+    vtitle = verdict["verdict"]["title"]
+    url = champ.get("genrank_url") or ""
+    if lang == "en":
+        l1 = f"[{cat_name}] 1. My pick: {champ_name} - GenRank #{rank} of {total} (score {score})"
+        l2 = f"2. AI compliance {pct}% - {vtitle} - {backing}"
+        l3 = f"3. GenRank source: {url}"
+    else:
+        l1 = f"[{cat_name}] 1. 내가 고른 1위: {champ_name} - GenRank {rank}위/{total}개 (점수 {score})"
+        l2 = f"2. AI 순응도 {pct}% - {vtitle} - {backing}"
+        l3 = f"3. GenRank 원문: {url}"
+    return "\n".join([l1, l2, l3])
+
+
 def render_receipt_actions(verdict: dict, *, base: str = "") -> str:
+    """v2.3 Next-Actions bar: 5 numbered, working follow-up steps right on the receipt."""
     lang = verdict.get("lang") or "ko"
     share = verdict["share"]
-    cat_key = verdict["category"]["key"]
+    cat = verdict["category"]
+    cat_key = cat["key"]
+    cat_name = cat.get("name") or cat.get("name_ko") or cat_key
+    champ = verdict["champion"]
+    top = verdict.get("top_entity") or None
+    nxt = verdict.get("next_category") or None
     receipt_abs = base + share["receipt_path"] if base else share["receipt_path"]
     challenge_base = f"/vs/{quote(cat_key, safe='')}?" + urlencode({"seed": verdict["seed"], "pick": verdict["picks"]})
     name_ph = _t(lang, "e.g. Alex", "예: 성흥")
-    return f"""<div class="receipt-actions" data-actions data-challenge-base="{_e(challenge_base)}">
-  <div class="actions-main">
-    <button type="button" class="btn btn-stamp" data-action="save-png">{_t(lang, "Save receipt PNG", "영수증 PNG 저장")}</button>
-    <a class="btn" href="{_e(receipt_abs)}" data-action="copy-link" data-copy="{_e(receipt_abs)}">{_t(lang, "Copy receipt link", "영수증 링크 복사")}</a>
-    <a class="btn" href="{_e(share['challenge_path'])}" data-action="open-challenge">{_t(lang, "Send a challenge on this bracket", "같은 대진표로 도전장 보내기")}</a>
+    checklist = _checklist_text(verdict)
+
+    kicker = _t(lang, "NEXT ACTIONS", "다음에 바로 할 일")
+    sub = _t(lang, "Don't stop at reading the receipt — continue right here.", "영수증을 읽고 끝내지 말고, 여기서 바로 이어서 하세요.")
+    l1_title = _t(lang, "Send a challenge to a friend", "친구에게 도전장 보내기")
+    l1_desc = _t(lang, "Shares the exact same bracket (Web Share on phones, clipboard otherwise).", "같은 대진표 링크를 공유하거나 클립보드로 복사합니다.")
+    l2_title = _t(lang, "Save receipt PNG", "영수증 PNG 저장")
+    l2_desc = _t(lang, "Downloads this receipt as a thermal-paper PNG image.", "이 영수증을 감열지 PNG 이미지로 내려받습니다.")
+    l3_title = _t(lang, "Compare my #1 vs AI #1 on GenRank.com", "1위 vs AI 1위 GenRank.com 원문 비교")
+    l4_title = _t(lang, "Copy my checklist", "내 구매/방문 체크리스트 복사")
+    l4_desc = _t(lang, "3 lines — your pick, rank, AI backing, source link — for notes or chat.", "내 선택 1위·순위·AI 배심 지지·원문 링크 3줄 요약을 메모나 채팅에 붙여 넣습니다.")
+    l5_title = _t(lang, "Continue the trial on another topic", "다른 주제로 재판 이어가기")
+    sample_note = _t(lang, "Sample receipt — every button above works for real.", "예시 영수증입니다 — 위 버튼은 모두 실제로 동작합니다.") if verdict.get("sample") else ""
+
+    champ_name = champ.get("name") or ""
+    champ_rank = champ.get("rank")
+    champ_genrank = champ.get("genrank_url") or C.genrank_entity_url(champ.get("slug") or "", lang)
+    my_label = _t(lang, f"My #1 {champ_name} on GenRank.com ↗", f"내 1위 {champ_name} GenRank 원문 ↗")
+    cat_genrank = cat.get("genrank_url") or C.genrank_category_url(cat_key, lang)
+    cat_label = _t(lang, f"{cat_name} full ranking on GenRank.com ↗", f"{cat_name} 전체 순위 GenRank 원문 ↗")
+    ai_link = ""
+    if top and top.get("slug") != champ.get("slug"):
+        top_name = top.get("name") or ""
+        top_rank = top.get("rank")
+        ai_label = _t(lang, f"AI #1 {top_name} on GenRank.com ↗", f"AI 1위 {top_name} GenRank 원문 ↗")
+        compare_note = _t(
+            lang,
+            f"Your #1 {champ_name} (#{champ_rank}) vs AI overall #1 {top_name} (#{top_rank}) — open both source pages side by side.",
+            f"내 1위 {champ_name}({champ_rank}위) vs AI 종합 1위 {top_name}({top_rank}위) — 원문 두 장을 나란히 열어 비교하세요.",
+        )
+        ai_link = f'<a class="btn btn-sm" href="{_e(top.get("genrank_url"))}" target="_blank" rel="noopener">{_e(ai_label)}</a>'
+    else:
+        compare_note = _t(lang, "Your #1 is also the AI overall #1 in this category.", "내 1위가 곧 이 카테고리 AI 종합 1위입니다.")
+
+    next_path = (nxt or {}).get("path") or "/#categories"
+    next_name = (nxt or {}).get("name") or ""
+    if next_name:
+        next_label = _t(lang, f"Play {next_name} →", f"{next_name} 법정으로 →")
+    else:
+        next_label = _t(lang, "Pick another category →", "다른 카테고리 고르기 →")
+
+    return f"""<div class="receipt-actions next-actions" data-actions data-challenge-base="{_e(challenge_base)}">
+  <div class="next-head">
+    <p class="kicker">{_e(kicker)}</p>
+    <p class="next-sub">{_e(sub)}</p>
   </div>
+  <ol class="next-list">
+    <li class="next-item" data-next="1">
+      <span class="next-no mono">01</span>
+      <div class="next-body">
+        <button type="button" class="btn btn-stamp" data-action="share-challenge">{_e(l1_title)}</button>
+        <p class="next-desc">{_e(l1_desc)}</p>
+      </div>
+    </li>
+    <li class="next-item" data-next="2">
+      <span class="next-no mono">02</span>
+      <div class="next-body">
+        <button type="button" class="btn btn-ink" data-action="save-png">{_e(l2_title)}</button>
+        <p class="next-desc">{_e(l2_desc)}</p>
+      </div>
+    </li>
+    <li class="next-item" data-next="3">
+      <span class="next-no mono">03</span>
+      <div class="next-body">
+        <p class="next-title">{_e(l3_title)}</p>
+        <p class="next-compare">
+          <a class="btn btn-sm" href="{_e(champ_genrank)}" target="_blank" rel="noopener">{_e(my_label)}</a>
+          {ai_link}
+          <a class="btn btn-sm" href="{_e(cat_genrank)}" target="_blank" rel="noopener">{_e(cat_label)}</a>
+        </p>
+        <p class="next-desc">{_e(compare_note)}</p>
+      </div>
+    </li>
+    <li class="next-item" data-next="4">
+      <span class="next-no mono">04</span>
+      <div class="next-body">
+        <button type="button" class="btn" data-action="copy-checklist" data-copy-text="{_e(checklist)}">{_e(l4_title)}</button>
+        <p class="next-desc">{_e(l4_desc)}</p>
+      </div>
+    </li>
+    <li class="next-item" data-next="5">
+      <span class="next-no mono">05</span>
+      <div class="next-body">
+        <a class="btn btn-ink" href="{_e(next_path)}">{_e(next_label)}</a>
+        <p class="next-desc"><a class="link-arrow" href="{_e(share['new_bracket_path'])}">{_t(lang, "New bracket on this topic →", "같은 주제 새 대진표 →")}</a> · <a class="link-arrow" href="{_e(receipt_abs)}" data-action="copy-link" data-copy="{_e(receipt_abs)}">{_t(lang, "Copy receipt link", "영수증 링크 복사")}</a> · <a class="link-arrow" href="{_e(C.local_category_path(cat_key))}">{_t(lang, "See the real leaderboard →", "실제 순위표 보기 →")}</a></p>
+      </div>
+    </li>
+  </ol>
   <div class="actions-challenge">
     <label class="name-field" for="challenger-name">{_t(lang, "Your name on the challenge (optional)", "도전장에 적을 내 이름 (선택)")}
       <input id="challenger-name" type="text" maxlength="20" data-challenger-name placeholder="{_e(name_ph)}" autocomplete="nickname">
     </label>
-    <button type="button" class="btn btn-ink" data-action="copy-challenge">{_t(lang, "Copy challenge link", "도전장 링크 복사")}</button>
+    <a class="btn" href="{_e(share['challenge_path'])}" data-action="open-challenge">{_t(lang, "Send a challenge on this bracket", "같은 대진표로 도전장 보내기")}</a>
+    <button type="button" class="btn" data-action="copy-challenge">{_t(lang, "Copy challenge link", "도전장 링크 복사")}</button>
   </div>
   <div class="actions-sub">
-    <a class="link-arrow" href="{_e(share['new_bracket_path'])}">{_t(lang, "New bracket in this category →", "이 카테고리 새 대진표 →")}</a>
-    <a class="link-arrow" href="{_e(C.local_category_path(cat_key))}">{_t(lang, "See the real leaderboard →", "실제 순위표 보기 →")}</a>
     <a class="link-arrow" href="/#categories">{_t(lang, "Pick another category →", "다른 카테고리 고르기 →")}</a>
+    <a class="link-arrow" href="{_e(receipt_abs)}">{_t(lang, "Open the shareable receipt page →", "공유용 영수증 페이지 열기 →")}</a>
   </div>
+  {f'<p class="next-sample-note mono">{_e(sample_note)}</p>' if sample_note else ''}
   <p class="copy-status" role="status" data-copy-status></p>
 </div>"""
-
 
 def verdict_json_attr(verdict: dict) -> str:
     raw = json.dumps(verdict, ensure_ascii=False, separators=(",", ":"))
@@ -882,6 +1020,432 @@ def category_search_block(ctx: dict) -> str:
 
 
 # --------------------------------------------------------------------------- #
+# v2.3 — shared status pieces: stale-cache banner, daily streak, empty state
+# --------------------------------------------------------------------------- #
+def _num1(v) -> str:
+    if v is None:
+        return "—"
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return "—"
+    return f"{f:.0f}" if abs(f - round(f)) < 0.05 else f"{f:.1f}"
+
+
+def _ptxt(v) -> str:
+    return "—" if v is None else _num1(v) + "%"
+
+
+def stale_banner(ctx: dict) -> str:
+    """Banner shown when a page is served from the saved cache because the API failed."""
+    lang = _lang(ctx)
+    week = ctx.get("week") or _t(lang, "last saved week", "마지막 저장 주")
+    if lang == "en":
+        text = (
+            f"The GenRank.com API is not responding right now, so this page shows the last cached copy "
+            f"(edition week {week}). Refresh in a moment and it switches back to live data."
+        )
+        tag = "Cached data"
+    else:
+        text = (
+            f"GenRank.com API가 지금 응답하지 않아 마지막으로 저장해 둔 캐시 데이터(측정 주 {week} 주)를 보여 주고 있습니다. "
+            "잠시 뒤 새로고침하면 새 데이터로 바뀝니다."
+        )
+        tag = "캐시 데이터"
+    return f'<div class="notice notice-stale" role="status" data-stale-banner><strong>{_e(tag)}</strong> · {_e(text)}</div>'
+
+
+def streak_bar(ctx: dict, *, category_name: str = "") -> str:
+    """Visible daily-court badge + per-browser streak bar (values filled by app.js from localStorage)."""
+    lang = _lang(ctx)
+    today = ctx.get("today_iso") or ""
+    if lang == "en":
+        badge = "Today's court · new topic every day + daily streak record"
+        topic_l = "Today's topic"
+        streak_l = "My streak"
+        verdicts_l = "Verdicts"
+        avg_l = "Avg AI compliance"
+        days_l = "d"
+        state_l = "no verdict yet today"
+        past_l = "Past verdicts →"
+    else:
+        badge = "오늘의 법정 · 매일 새 주제 + 연속 재판 기록"
+        topic_l = "오늘의 주제"
+        streak_l = "내 연속 기록"
+        verdicts_l = "내 판결"
+        avg_l = "평균 AI 순응도"
+        days_l = "일"
+        state_l = "오늘 아직 재판 전"
+        past_l = "지난 판결 보기 →"
+    cat_bit = f'<span class="streak-item">{topic_l} <strong>{_e(category_name)}</strong></span>' if category_name else ""
+    days_val = "0" + days_l
+    return f'''<div class="streak-bar" data-streak data-today="{_e(today)}" data-days-suffix="{_e(days_l)}">
+  <p class="streak-badge"><span class="streak-seal" aria-hidden="true">判</span>{_e(badge)}</p>
+  <div class="streak-items">
+    {cat_bit}
+    <span class="streak-item">{_e(streak_l)} <strong class="mono" data-streak-days>{_e(days_val)}</strong></span>
+    <span class="streak-item">{_e(verdicts_l)} <strong class="mono" data-streak-count>0</strong></span>
+    <span class="streak-item">{_e(avg_l)} <strong class="mono" data-streak-avg>—</strong></span>
+    <span class="streak-state" data-streak-state>{_e(state_l)}</span>
+    <a class="link-arrow" href="/#my-log">{_e(past_l)}</a>
+  </div>
+</div>'''
+
+
+def empty_state(ctx: dict, *, title: str, message: str, back_href: str | None = None, back_label: str | None = None, retry_label: str | None = None) -> str:
+    """Helpful empty-result card (0 rows) with a working reload button."""
+    lang = _lang(ctx)
+    retry = retry_label or _t(lang, "Reload", "다시 불러오기")
+    back = ""
+    if back_href:
+        back = f' <a class="btn" href="{_e(back_href)}">{_e(back_label or _t(lang, "Find a category", "카테고리 찾기"))}</a>'
+    return f'''<div class="empty-state" role="status" data-empty-state>
+  <p class="empty-state-title">{_e(title)}</p>
+  <p class="empty-state-msg">{_e(message)}</p>
+  <p class="empty-state-actions"><button type="button" class="btn btn-ink" data-reload>{_e(retry)}</button>{back}</p>
+</div>'''
+
+
+# --------------------------------------------------------------------------- #
+# v2.3 — Data Discovery / Insight Engine cards: "What the raw table hides"
+# --------------------------------------------------------------------------- #
+def _model_stats_txt(lang: str, m: dict) -> str:
+    rate = _ptxt(m.get("rate_pct"))
+    mr = m.get("mean_rank")
+    mentions = int(m.get("mentions") or 0)
+    trials = int(m.get("trials") or 0)
+    if lang == "en":
+        if mr is None:
+            return f"{rate} · {mentions}/{trials} trials · never named"
+        return f"{rate} · {mentions}/{trials} trials · mean rank {_num1(mr)} when named"
+    if mr is None:
+        return f"{rate} · {mentions}/{trials}회 언급 · 한 번도 언급하지 않음"
+    return f"{rate} · {mentions}/{trials}회 언급 · 언급 시 평균 {_num1(mr)}위"
+
+
+def _gap_txt(v) -> str:
+    return _num1(v)
+
+
+def render_insights(ctx: dict, ins: dict | None) -> str:
+    """Editorial card: model divergence index, hidden underdog, top-3 dominance.
+
+    Every figure comes from ``insights.build_insights`` (real GenRank.com API v2
+    responses). When the per-model overview is unavailable the card honestly
+    shows an empty state instead of inventing a number.
+    """
+    if not ins:
+        return ""
+    lang = _lang(ctx)
+    en = lang == "en"
+    cat = ins.get("category") or {}
+    cat_name = cat.get("name") or cat.get("name_ko") or cat.get("key") or ""
+    key = cat.get("key") or ""
+    week = cat.get("week_start") or ctx.get("week") or ""
+    method = cat.get("methodology_version") or ctx.get("methodology") or ""
+    week_disp = week or _t(lang, "checking", "확인 중")
+    method_disp = f"v{method}" if method else _t(lang, "checking", "확인 중")
+    checked = int(ins.get("candidates_checked") or 0)
+    cand_total = int(ins.get("candidates_total") or 0)
+    conc = ins.get("concentration") or None
+    div = ins.get("divergence") or None
+    dog = ins.get("underdog") or None
+    genrank_cat = C.genrank_category_url(key, lang) if key else GENRANK_HOME
+
+    kicker = "What the Raw Table Hides · AI Divergence & Underdogs" if en else "이 법정만의 발견 · AI 추천 편향 & 숨은 복병"
+    title = "Three facts the raw leaderboard hides" if en else "순위표만 봐서는 안 보이는 세 가지"
+    if en:
+        sub = (
+            f"Computed by this court from the GenRank.com API v2 responses for the top {cand_total} brands of "
+            f"<strong>{_e(cat_name)}</strong> (edition week <span class=\"mono\">{_e(week_disp)}</span>, methodology "
+            f"<span class=\"mono\">{_e(method_disp)}</span>). Every card carries its evidence and a GenRank.com link."
+        )
+    else:
+        sub = (
+            f"<strong>{_e(cat_name)}</strong> 상위 {cand_total}개 브랜드의 GenRank.com API v2 응답(측정 주 "
+            f"<span class=\"mono\">{_e(week_disp)}</span> 주 · 방법론 <span class=\"mono\">{_e(method_disp)}</span>)을 "
+            "이 재판소가 직접 교차 계산했습니다. 각 카드에 근거 수치와 GenRank.com 원문 링크가 붙습니다."
+        )
+    reload_btn = f'<button type="button" class="btn btn-quiet btn-sm" data-reload>{_t(lang, "Recalculate", "다시 계산")}</button>'
+    cards = []
+
+    # ---- 01 · model divergence ------------------------------------------- #
+    if div:
+        ent = div["entity"]
+        hi = div["high"]
+        lo = div["low"]
+        gap_txt = _gap_txt(div.get("gap_pp"))
+        unit = "pp" if en else "%p"
+        if en:
+            c_title = f"{ent['name']} splits the AI panel by {gap_txt} {unit} in mention rate"
+        else:
+            c_title = f"{ent['name']}, 모델에 따라 언급률이 {gap_txt}{unit} 갈립니다"
+        enc = C.local_entity_path(ent["slug"]) if ent.get("slug") else "/#categories"
+        g_ent = C.genrank_entity_url(ent["slug"], lang) if ent.get("slug") else genrank_cat
+        ev = []
+        ev.append(f'<li><strong>{_e(hi["name"])}</strong> — {_e(_model_stats_txt(lang, hi))}</li>')
+        ev.append(f'<li><strong>{_e(lo["name"])}</strong> — {_e(_model_stats_txt(lang, lo))}</li>')
+        kindest, harshest, spread = div.get("kindest_model"), div.get("harshest_model"), div.get("rank_spread")
+        if kindest and harshest and spread is not None:
+            if en:
+                ev.append(f'<li>Rank spread across models: <strong>{_num1(spread)} places</strong> — kindest {_e(kindest["name"])} #{_num1(kindest["mean_rank"])} ↔ harshest {_e(harshest["name"])} #{_num1(harshest["mean_rank"])}</li>')
+            else:
+                ev.append(f'<li>모델별 평균 순위 폭: <strong>{_num1(spread)}계단</strong> — 가장 후한 {_e(kindest["name"])} {_num1(kindest["mean_rank"])}위 ↔ 가장 박한 {_e(harshest["name"])} {_num1(harshest["mean_rank"])}위</li>')
+        if en:
+            ev.append(f'<li>Based on {div.get("questions") or 0} questions per brand (active) · {div.get("models_with_data") or 0} models · {_e(cat_name)} overall #{ent.get("rank")} · entity mention rate {_e(_ptxt(div.get("entity_mention_rate_pct")))}</li>')
+            lag_hi = "most generous"
+            lag_lo = "most skeptical"
+        else:
+            ev.append(f'<li>브랜드별 질문 {div.get("questions") or 0}개(활성) · 모델 {div.get("models_with_data") or 0}곳 · {_e(cat_name)} 종합 {ent.get("rank")}위 · 브랜드 전체 언급률 {_e(_ptxt(div.get("entity_mention_rate_pct")))}</li>')
+            lag_hi = "가장 후한 모델"
+            lag_lo = "가장 박한 모델"
+        links = (
+            f'<a class="link-arrow" href="{_e(enc)}">{_t(lang, "Open brand page →", "브랜드 개요 보기 →")}</a> '
+            f'<a class="rn-out" href="{_e(g_ent)}" target="_blank" rel="noopener">{_t(lang, "GenRank.com source ↗", "GenRank.com 원문 ↗")}</a>'
+        )
+        cards.append(f'''<article class="discover-card" data-insight="divergence">
+  <p class="discover-tag mono">{_t(lang, "01 · MODEL DIVERGENCE INDEX", "01 · AI 의견 분열 지수")}</p>
+  <h3 class="discover-title">{_e(c_title)}</h3>
+  <p class="discover-big mono">{_e(gap_txt)}<span class="discover-big-unit">{_e(unit)}</span></p>
+  <div class="disc-bars">
+    <div class="disc-bar-row">
+      <span class="disc-model">{_e(hi["name"])} <small>{_e(lag_hi)}</small></span>
+      <progress class="disc-bar is-high" max="100" value="{_e(hi["rate_pct"])}" aria-label="{_e(hi["name"])} {_e(_ptxt(hi["rate_pct"]))}"></progress>
+      <span class="disc-val mono">{_e(_ptxt(hi["rate_pct"]))} · {int(hi["mentions"])}/{int(hi["trials"])}{_t(lang, " trials", "회")}</span>
+    </div>
+    <div class="disc-bar-row">
+      <span class="disc-model">{_e(lo["name"])} <small>{_e(lag_lo)}</small></span>
+      <progress class="disc-bar is-low" max="100" value="{_e(lo["rate_pct"])}" aria-label="{_e(lo["name"])} {_e(_ptxt(lo["rate_pct"]))}"></progress>
+      <span class="disc-val mono">{_e(_ptxt(lo["rate_pct"]))} · {int(lo["mentions"])}/{int(lo["trials"])}{_t(lang, " trials", "회")}</span>
+    </div>
+  </div>
+  <ul class="discover-evidence">{''.join(ev)}</ul>
+  <p class="discover-links">{links}</p>
+</article>''')
+    else:
+        empty_title = _t(lang, "No per-model breakdown returned yet", "모델별 개요를 아직 불러오지 못했습니다")
+        empty_msg = _t(
+            lang,
+            f"The entity overviews (GET /entities/{{slug}}/overview) for the top {cand_total} brands of this category were not available just now, so no divergence number is claimed.",
+            f"이 카테고리 상위 {cand_total}개 브랜드의 엔티티 개요(GET /entities/{{slug}}/overview)를 지금 불러오지 못해 분열 지수를 계산하지 못했습니다. 수치를 지어내지 않습니다.",
+        )
+        cards.append(f'''<article class="discover-card discover-card-empty" data-insight="divergence">
+  <p class="discover-tag mono">{_t(lang, "01 · MODEL DIVERGENCE INDEX", "01 · AI 의견 분열 지수")}</p>
+  <h3 class="discover-title">{_e(empty_title)}</h3>
+  <p class="discover-empty-msg">{_e(empty_msg)}</p>
+  <p class="discover-links">{reload_btn} <a class="rn-out" href="{_e(genrank_cat)}" target="_blank" rel="noopener">{_t(lang, "See it on GenRank.com ↗", "GenRank.com에서 직접 보기 ↗")}</a></p>
+</article>''')
+
+    # ---- 02 · hidden underdog -------------------------------------------- #
+    if dog:
+        ent = dog["entity"]
+        if en:
+            c_title = f"{ent['name']} — mean rank #{_num1(dog['mean_rank'])} whenever an AI names it, on only {_e(_ptxt(dog['mention_rate_pct']))} mention rate"
+        else:
+            c_title = f"{ent['name']} — 언급률은 {_e(_ptxt(dog['mention_rate_pct']))}인데, 언급되면 평균 {_num1(dog['mean_rank'])}위"
+        enc = C.local_entity_path(ent["slug"]) if ent.get("slug") else "/#categories"
+        g_ent = C.genrank_entity_url(ent["slug"], lang) if ent.get("slug") else genrank_cat
+        ev = []
+        if en:
+            ev.append(f'<li>Mention rate {_e(_ptxt(dog["mention_rate_pct"]))} ({int(dog["mentions"])}/{int(dog["trials"])} trials) — {dog["rate_position"]} of {dog["candidates"]} candidates, lowest first</li>')
+            ev.append(f'<li>Mean rank when named: <strong>{_num1(dog["mean_rank"])}</strong> — {dog["mean_rank_position"]} of {dog["candidates"]} candidates, best first (candidate median mention rate {_e(_ptxt(dog["median_mention_rate_pct"]))})</li>')
+        else:
+            ev.append(f'<li>언급률 {_e(_ptxt(dog["mention_rate_pct"]))}({int(dog["mentions"])}/{int(dog["trials"])}회) — 후보 {dog["candidates"]}곳 중 언급률 {dog["rate_position"]}번째로 낮음</li>')
+            ev.append(f'<li>언급될 때 평균 순위 <strong>{_num1(dog["mean_rank"])}위</strong> — 후보 {dog["candidates"]}곳 중 {dog["mean_rank_position"]}번째로 높음 (후보 언급률 중앙값 {_e(_ptxt(dog["median_mention_rate_pct"]))})</li>')
+        kindest, harshest, spread = dog.get("kindest_model"), dog.get("harshest_model"), dog.get("rank_spread")
+        if kindest and harshest and spread is not None:
+            if en:
+                ev.append(f'<li>Model rank spread {_num1(spread)} places: kindest {_e(kindest["name"])} #{_num1(kindest["mean_rank"])} ↔ harshest {_e(harshest["name"])} #{_num1(harshest["mean_rank"])}</li>')
+            else:
+                ev.append(f'<li>모델별 순위 폭 {_num1(spread)}계단: 가장 후한 {_e(kindest["name"])} {_num1(kindest["mean_rank"])}위 ↔ 가장 박한 {_e(harshest["name"])} {_num1(harshest["mean_rank"])}위</li>')
+        if en:
+            ev.append(f'<li>{_e(cat_name)} overall #{ent.get("rank")} · score {_num1(ent.get("score"))} · {dog.get("questions") or 0} active questions · {dog.get("models_with_data") or 0} models</li>')
+        else:
+            ev.append(f'<li>{_e(cat_name)} 종합 {ent.get("rank")}위 · 점수 {_num1(ent.get("score"))} · 활성 질문 {dog.get("questions") or 0}개 · 모델 {dog.get("models_with_data") or 0}곳</li>')
+        links = (
+            f'<a class="link-arrow" href="{_e(enc)}">{_t(lang, "Open brand page →", "브랜드 개요 보기 →")}</a> '
+            f'<a class="rn-out" href="{_e(g_ent)}" target="_blank" rel="noopener">{_t(lang, "GenRank.com source ↗", "GenRank.com 원문 ↗")}</a>'
+        )
+        cards.append(f'''<article class="discover-card" data-insight="underdog">
+  <p class="discover-tag mono">{_t(lang, "02 · HIDDEN UNDERDOG", "02 · 숨은 복병 · 과소평가 지수")}</p>
+  <h3 class="discover-title">{_e(c_title)}</h3>
+  <p class="discover-big mono">{_num1(dog["mean_rank"])}<span class="discover-big-unit">{_t(lang, " rank", "위")}</span></p>
+  <p class="discover-cap">{_t(lang, "mean rank when named, while mention rate stays low", "언급될 때의 평균 순위 · 언급률은 낮은 편")}</p>
+  <ul class="discover-evidence">{''.join(ev)}</ul>
+  <p class="discover-links">{links}</p>
+</article>''')
+    else:
+        empty_title = _t(lang, "Not enough per-model profiles yet", "복병을 가릴 만큼 개요가 모이지 않았습니다")
+        empty_msg = _t(
+            lang,
+            "The underdog index needs the per-model overviews of at least two candidate brands. They were not available just now, so no number is claimed.",
+            "숨은 복병 지수는 후보 브랜드 두 곳 이상의 모델별 개요가 있어야 계산됩니다. 지금은 개요를 불러오지 못해 수치를 지어내지 않습니다.",
+        )
+        cards.append(f'''<article class="discover-card discover-card-empty" data-insight="underdog">
+  <p class="discover-tag mono">{_t(lang, "02 · HIDDEN UNDERDOG", "02 · 숨은 복병 · 과소평가 지수")}</p>
+  <h3 class="discover-title">{_e(empty_title)}</h3>
+  <p class="discover-empty-msg">{_e(empty_msg)}</p>
+  <p class="discover-links">{reload_btn} <a class="rn-out" href="{_e(genrank_cat)}" target="_blank" rel="noopener">{_t(lang, "See it on GenRank.com ↗", "GenRank.com에서 직접 보기 ↗")}</a></p>
+</article>''')
+
+    # ---- 03 · concentration / top-3 dominance --------------------------- #
+    if conc:
+        top1 = conc["top1"]
+        # "40%" big number; percentage glyph is part of the unit span
+        big = _num1(conc["top3_share_pct"])
+        if en:
+            c_title = f"The top 3 brands hold {_ptxt(conc['top3_share_pct'])} of the TOP-{conc['n_rows']} score total"
+            big_unit = "%"
+        else:
+            c_title = f"상위 3개 브랜드가 TOP {conc['n_rows']} 점수 합계의 {_ptxt(conc['top3_share_pct'])}를 차지합니다"
+            big_unit = "%"
+        ev = []
+        if en:
+            ev.append(f'<li>Score total of TOP {conc["n_rows"]}: <strong>{_e(_num1(conc["score_sum"]))}</strong> · #1 {_e(top1["name"])} alone holds {_e(_ptxt(top1["share_pct"]))} ({_e(_num1(top1["score"]))} pts)</li>')
+            if conc.get("top1_lead_over_2_pct") is not None:
+                ev.append(f'<li>#1 leads #2 by {_e(_ptxt(conc["top1_lead_over_2_pct"]))} of its own score</li>')
+            ev.append(f'<li>The other {max(0, conc["n_rows"] - 3)} brands share the remaining {_e(_ptxt(conc["rest_share_pct"]))} (top 5 together: {_e(_ptxt(conc["top5_share_pct"]))})</li>')
+        else:
+            ev.append(f'<li>TOP {conc["n_rows"]} 점수 합계 <strong>{_e(_num1(conc["score_sum"]))}</strong>점 · 1위 {_e(top1["name"])} 혼자 {_e(_ptxt(top1["share_pct"]))} ({_e(_num1(top1["score"]))}점) 차지</li>')
+            if conc.get("top1_lead_over_2_pct") is not None:
+                ev.append(f'<li>1위가 2위에게 앞선 비율: 자기 점수의 {_e(_ptxt(conc["top1_lead_over_2_pct"]))}</li>')
+            ev.append(f'<li>나머지 {max(0, conc["n_rows"] - 3)}개 브랜드 합계 {_e(_ptxt(conc["rest_share_pct"]))} (상위 5곳 합계 {_e(_ptxt(conc["top5_share_pct"]))})</li>')
+        rows3 = "".join(
+            f'<li><span class="mono">{r["rank"]}</span> <strong>{_e(r["name"])}</strong> <span class="mono">{_e(_ptxt(r["share_pct"]))}</span></li>'
+            for r in (conc.get("top3") or [])
+        )
+        cards.append(f'''<article class="discover-card" data-insight="concentration">
+  <p class="discover-tag mono">{_t(lang, "03 · TOP-3 DOMINANCE", "03 · AI 쏠림도 · TOP 3 독점률")}</p>
+  <h3 class="discover-title">{_e(c_title)}</h3>
+  <p class="discover-big mono">{_e(big)}<span class="discover-big-unit">{_e(big_unit)}</span></p>
+  <ol class="disc-top3">{rows3}</ol>
+  <ul class="discover-evidence">{''.join(ev)}</ul>
+  <p class="discover-links"><a class="rn-out" href="{_e(genrank_cat)}" target="_blank" rel="noopener">{_t(lang, "Full ranking on GenRank.com ↗", "GenRank.com 전체 순위 보기 ↗")}</a> <a class="link-arrow" href="{_e(C.local_category_path(key))}">{_t(lang, "Court page →", "법정 페이지 →")}</a></p>
+</article>''')
+    else:
+        cards.append(
+            f'''<article class="discover-card discover-card-empty" data-insight="concentration">
+  <p class="discover-tag mono">{_t(lang, "03 · TOP-3 DOMINANCE", "03 · AI 쏠림도 · TOP 3 독점률")}</p>
+  <h3 class="discover-title">{_t(lang, "The ranking rows were not available", "순위표 데이터를 불러오지 못했습니다")}</h3>
+  {empty_state(ctx, title=_t(lang, "No rows to compute", "계산할 순위 행이 없습니다"), message=_t(lang, "The category ranking returned no rows just now. Reload to try again.", "지금 카테고리 순위 응답에 행이 없습니다. 다시 불러와 보세요."))}
+</article>'''
+        )
+
+    src_line = _t(
+        lang,
+        f"Computed from GET /categories/{key}/rankings · GET /entities/{{slug}}/overview · GET /models · checked {checked} of {cand_total} top-brand overviews · Source: GenRank.com · edition week {week_disp} · methodology {method_disp}",
+        f"계산 근거: GET /categories/{key}/rankings · GET /entities/{{slug}}/overview · GET /models · 상위 {cand_total}개 브랜드 중 {checked}개 개요 확인 · 출처: GenRank.com · 측정 주 {week_disp} 주 · 방법론 {method_disp}",
+    )
+    return f'''<section class="section discovery" id="discovery" data-insights data-cat="{_e(key)}">
+  <div class="section-head">
+    <p class="kicker">{_e(kicker)}</p>
+    <h2 class="section-title">{_e(title)}</h2>
+    <p class="section-sub">{sub}</p>
+  </div>
+  <div class="discover-grid">
+    {''.join(cards)}
+  </div>
+  <p class="discover-source mono">{_e(src_line)}</p>
+</section>'''
+
+
+def render_jury_summary(verdict: dict) -> str:
+    """Compact AI-jury summary shown under the sample receipt (full room lives on /r/)."""
+    lang = verdict.get("lang") or "ko"
+    en = lang == "en"
+    jury = verdict.get("jury") or {}
+    if not isinstance(jury, dict) or not jury.get("jurors"):
+        return ""
+    jurors = jury.get("jurors") or []
+    tally = jury.get("tally") or {}
+    labels = _JURY_STANCE_LABELS["en" if en else "ko"]
+    count_keys = ["backed", "dissent", "no_mention", "no_record", "abstain"]
+    bits = []
+    for k in count_keys:
+        c = int(tally.get(k) or 0)
+        if not c:
+            continue
+        bits.append(f'<span class="jc jc-{k}"><strong class="mono">{c}</strong> {_e(labels.get(k, k))}</span>')
+    counts = ' <span class="jc-sep" aria-hidden="true">·</span> '.join(bits)
+    lines = []
+    for j in jurors[:3]:
+        stance = j.get("stance") or "abstain"
+        lines.append(
+            f'<li><strong>{_e(j.get("name") or "")}</strong> <span class="js-stance js-{_e(stance)}">{_e(labels.get(stance, stance))}</span> — “{_e(j.get("line") or "")}”</li>'
+        )
+    receipt_path = (verdict.get("share") or {}).get("receipt_path") or "#"
+    if en:
+        kicker = "AI JURY ROOM · SUMMARY"
+        title = "AI Jury Deliberation"
+        more = f"Open all {len(jurors)} jurors on the receipt →"
+    else:
+        kicker = "AI 배심원단 토론실 · 요약"
+        title = "AI 배심원단 토론실"
+        more = f"영수증에서 배심원 {len(jurors)}명 전체 토론 보기 →"
+    return f'''<div class="jury-summary" data-jury-summary>
+  <p class="kicker">{_e(kicker)}</p>
+  <h3 class="jury-summary-title">{_e(title)}</h3>
+  <p class="jury-headline">{_e(jury.get("headline") or "")}</p>
+  <p class="jury-counts">{counts}</p>
+  <ul class="jury-summary-lines">{''.join(lines)}</ul>
+  <p class="jury-summary-more"><a class="link-arrow" href="{_e(receipt_path)}">{_e(more)}</a></p>
+</div>'''
+
+
+def render_sample_receipt(ctx: dict, verdict: dict | None, *, active_category_name: str = "") -> str:
+    """A real, complete verdict receipt from ANOTHER category (never the active duel's bracket)."""
+    if not verdict:
+        return ""
+    lang = _lang(ctx)
+    en = lang == "en"
+    cat = verdict["category"]
+    cat_name = cat.get("name") or cat.get("name_ko") or cat.get("key") or ""
+    week = cat.get("week_start") or ""
+    method = cat.get("methodology_version") or ""
+    week_disp = week or _t(lang, "checking", "확인 중")
+    method_disp = f"v{method}" if method else _t(lang, "checking", "확인 중")
+    if en:
+        kicker = "SAMPLE VERDICT RECEIPT (REAL DATA)"
+        title = "Finish your blind trial and this receipt prints"
+        sub = (
+            f"The live duel above stays blind — ranks hidden until your last pick. Below is a completed receipt from another court, "
+            f"<strong>{_e(cat_name)}</strong>, built from real GenRank.com data (edition week <span class=\"mono\">{_e(week_disp)}</span>, "
+            f"bracket <span class=\"mono\">#{verdict['seed']}</span>): AI compliance, upsets, round-by-round ranks and the AI jury, exactly as you would get it."
+        )
+        badge = "SAMPLE · REAL DATA"
+    else:
+        kicker = "판결이 끝나면 이런 영수증을 받습니다 · 실제 데이터 예시"
+        title = "끝까지 고르면, 이 영수증이 나옵니다"
+        sub = (
+            f"위 법정의 진행 중인 대결은 그대로 순위 비공개입니다. 아래는 다른 법정 — <strong>{_e(cat_name)}</strong> — 의 실제 GenRank.com 데이터"
+            f"(측정 주 <span class=\"mono\">{_e(week_disp)}</span> 주 · 대진표 <span class=\"mono\">#{verdict['seed']}</span>)로 만든 "
+            "<strong>완성 영수증 예시</strong>입니다. AI 순응도·반란·라운드별 순위·AI 배심원단까지 실제 응답 그대로 보여 드립니다."
+        )
+        badge = "예시 · 실제 데이터"
+    receipt = render_receipt(verdict, base=ctx.get("base") or "")
+    actions = render_receipt_actions(verdict, base=ctx.get("base") or "")
+    jury = render_jury_summary(verdict)
+    share = verdict.get("share") or {}
+    open_path = share.get("receipt_path") or "#"
+    return f'''<section class="section sample-receipt" id="sample-receipt" data-sample-receipt data-cat="{_e(cat.get("key") or "")}">
+  <div class="section-head">
+    <p class="kicker">{_e(kicker)}</p>
+    <h2 class="section-title">{_e(title)}</h2>
+    <p class="section-sub">{sub}</p>
+  </div>
+  <div class="receipt-unit sample-unit" data-receipt-unit>
+    <p class="sample-badge mono">{_e(badge)}</p>
+    <div class="receipt-slot" data-verdict-slot data-verdict="{verdict_json_attr(verdict)}">
+      {receipt}
+    </div>
+    {actions}
+  </div>
+  {jury}
+  <p class="sample-open"><a class="link-arrow" href="{_e(open_path)}">{_t(lang, "Open this sample receipt page as-is →", "이 예시 영수증을 그대로 열어 보기 →")}</a></p>
+</section>'''
+
+
+# --------------------------------------------------------------------------- #
 # HOME
 # --------------------------------------------------------------------------- #
 def home_page(
@@ -895,6 +1459,9 @@ def home_page(
     chips: list,
     extra_chips: list,
     log_empty: bool = True,
+    insights: dict | None = None,
+    sample: dict | None = None,
+    stale: bool = False,
 ) -> str:
     lang = _lang(ctx)
     site = _site(lang)
@@ -910,9 +1477,16 @@ def home_page(
       <ol class="rk-list" start="11">{rest}</ol>
     </details>'''
     else:
-        ranking_block = (
-            f'<p class="notice">{_t(lang, "The ranking data for this category could not be loaded. Refresh in a moment to retry.", "지금은 이 카테고리의 순위 데이터를 불러오지 못했습니다. 잠시 뒤 새로고침하면 다시 시도합니다.")} '
-            f'<a class="link-arrow" href="{_e(C.genrank_category_url(cat["key"], lang))}" target="_blank" rel="noopener">{_t(lang, "Open it directly on GenRank.com →", "GenRank.com에서 직접 보기 →")}</a></p>'
+        ranking_block = empty_state(
+            ctx,
+            title=_t(lang, "No ranking rows to show yet", "아직 보여 줄 순위 행이 없습니다"),
+            message=_t(
+                lang,
+                "The category ranking returned no rows just now. Reload to try again, or open the category directly on GenRank.com.",
+                "지금 카테고리 순위 응답에 행이 없습니다. 다시 불러와 보거나 GenRank.com에서 직접 확인하세요.",
+            ),
+            back_href=C.genrank_category_url(cat["key"], lang),
+            back_label=_t(lang, "Open it directly on GenRank.com →", "GenRank.com에서 직접 보기 →"),
         )
     week = cat.get("week_start")
     method = cat.get("methodology_version")
@@ -1017,14 +1591,31 @@ def home_page(
         for mark, (h, body) in zip(("I", "II", "III", "IV"), rules)
     )
 
+    when_line = _t(
+        lang,
+        "10 seconds before you pick a café, gift, or trip — hide the rankings, trust your gut across 5 duels, and expose where 6 AI models diverge with one receipt.",
+        "외출·쇼핑·카페 가기 직전 10초 — 두 후보 앞에서 리뷰 보기 지칠 때, 순위를 가리고 고른 뒤 AI 6곳의 편향과 실제 순위 차이를 한 장 영수증으로 검증하세요.",
+    )
+    when_tag = _t(lang, "WHEN · WHO", "언제 · 누구")
+    stale_html = stale_banner(ctx) if stale else ""
+    streak_html = streak_bar(ctx, category_name=cat_name)
+    insights_html = render_insights(ctx, insights) if insights else ""
+    sample_html = render_sample_receipt(ctx, sample, active_category_name=cat_name) if sample else ""
     body = f"""{masthead(ctx, home=True)}
 <main id="main">
+  {stale_html}
   <section class="hero-intro">
+    <p class="hero-when" data-hero-when><span class="hero-when-tag mono">{_e(when_tag)}</span> {_e(when_line)}</p>
     <p class="hero-lead">{_t(lang, "Pick the side that pulls you in. <strong>The AI leaderboard of 6 services</strong> only shows up on the final receipt.", "둘 중 끌리는 쪽만 고르세요. <strong>AI 6곳의 순위표</strong>는 마지막 영수증에서 드러납니다.")}</p>
     <p class="hero-sub">{_t(lang, "After 4–6 blind picks we print how close your taste sits to GenRank.com's real ranks and scores as a <em>verdict receipt</em>. Ranks are never shown during the trial.", "4~6번의 블라인드 선택이 끝나면 GenRank.com의 실제 순위·점수와 내 취향이 얼마나 닿아 있는지 <em>판결 영수증</em>으로 뽑아 드립니다. 순위는 재판 중에 절대 보여 주지 않습니다.")}</p>
+    {streak_html}
   </section>
 
   {court}
+
+  {insights_html}
+
+  {sample_html}
 
   <section class="section" id="categories">
     <div class="section-head">
@@ -1103,6 +1694,9 @@ def category_page(
     court_error: str | None,
     seed: int,
     rounds: int,
+    insights: dict | None = None,
+    sample: dict | None = None,
+    stale: bool = False,
 ) -> str:
     lang = _lang(ctx)
     site = _site(lang)
@@ -1221,6 +1815,7 @@ def category_page(
     <h2 class="section-title">{_t(lang, "Ranking data could not be loaded yet", "순위 데이터를 아직 불러오지 못했습니다")}</h2>
     <p class="section-sub">{_t(lang, "This screen appears when the GenRank.com API is briefly unavailable or rate limited. Refresh in a moment to retry.", "GenRank.com API가 잠시 응답하지 않거나 요청 한도에 걸렸을 때 나오는 화면입니다. 잠시 뒤 새로고침하면 다시 시도합니다.")}</p>
   </div>
+  {empty_state(ctx, title=_t(lang, "No ranking rows returned", "순위 행이 돌아오지 않았습니다"), message=_t(lang, "The category ranking returned 0 rows. Reload to try again, or open GenRank.com directly.", "카테고리 순위 응답에 행이 0개입니다. 다시 불러와 보거나 GenRank.com에서 직접 확인하세요."), back_href=C.genrank_category_url(key, lang), back_label=_t(lang, "Open it directly on GenRank.com →", "GenRank.com에서 직접 보기 →"))}
   <p class="source-line"><a href="{_e(C.genrank_category_url(key, lang))}" target="_blank" rel="noopener">{_e(i18n.ATTR[lang])}</a> · {_e(name)} · {_t(lang, "questions", "질문")} <span class="mono">{_e(cat.get('questions', 0))}</span> · {_t(lang, "brands", "브랜드")} <span class="mono">{_e(cat.get('brands', 0))}</span></p>
 </section>"""
 
@@ -1243,10 +1838,18 @@ def category_page(
         ],
     }
 
+    stale_html = stale_banner(ctx) if stale else ""
+    streak_html = streak_bar(ctx, category_name=name) if playable else ""
+    insights_html = render_insights(ctx, insights) if (insights and playable) else ""
+    sample_html = render_sample_receipt(ctx, sample, active_category_name=name) if sample else ""
     body = f"""{masthead(ctx)}
 <main id="main">
+  {stale_html}
   {breadcrumb}
   {court}
+  {streak_html}
+  {insights_html}
+  {sample_html}
   {ranking_sec}
   {kids_sec}
   <section class="section section-tight">
@@ -1778,7 +2381,7 @@ def vs_page(
 # --------------------------------------------------------------------------- #
 # RECEIPT page
 # --------------------------------------------------------------------------- #
-def receipt_page(*, ctx: dict, verdict: dict) -> str:
+def receipt_page(*, ctx: dict, verdict: dict, stale: bool = False) -> str:
     lang = verdict.get("lang") or _lang(ctx)
     ctx = dict(ctx)
     ctx["lang"] = lang
@@ -1821,9 +2424,11 @@ def receipt_page(*, ctx: dict, verdict: dict) -> str:
     actions = render_receipt_actions(verdict, base=ctx["base"])
     jury_html = render_ai_jury(verdict)
     week_disp = cat.get("week_start") or _t(lang, "checking", "확인 중")
+    stale_html = stale_banner(ctx) if stale else ""
 
     body = f"""{masthead(ctx)}
 <main id="main">
+  {stale_html}
   <nav class="crumbs" aria-label="{_e(_t(lang, "Breadcrumb", "위치"))}"><a href="/">{_t(lang, "Court home", "재판소 홈")}</a><span aria-hidden="true">/</span><a href="{_e(C.local_category_path(key))}">{_e(cat_name)}</a><span aria-hidden="true">/</span><span aria-current="page">{_t(lang, "Verdict receipt", "판결 영수증")}</span></nav>
   <section class="receipt-page">
     <header class="receipt-page-head">
@@ -1831,10 +2436,12 @@ def receipt_page(*, ctx: dict, verdict: dict) -> str:
       <h1 class="receipt-page-title">{_t(lang, "Verdict receipt", "판결 영수증")}</h1>
       <p class="receipt-page-sub">{_t(lang, "The picks live in this address, so the same result replays for anyone you send it to.", "이 영수증은 주소에 선택이 그대로 담겨 있어 누구에게 보내도 같은 결과가 재현됩니다.")}</p>
     </header>
-    <div class="receipt-slot" data-verdict-slot data-verdict="{verdict_json_attr(verdict)}">
-      {receipt}
+    <div class="receipt-unit" data-receipt-unit>
+      <div class="receipt-slot" data-verdict-slot data-verdict="{verdict_json_attr(verdict)}">
+        {receipt}
+      </div>
+      {actions}
     </div>
-    {actions}
     {jury_html}
   </section>
   <section class="section section-tight">

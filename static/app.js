@@ -46,7 +46,19 @@
       pngOk: 'Receipt PNG saved.',
       pngFail: 'Could not build the PNG. Take a screenshot instead.',
       verdictMissing: 'Receipt data could not be read. Please refresh the page.',
-      copyErr: 'Could not copy. Please copy the address from the address bar.'
+      copyErr: 'Could not copy. Please copy the address from the address bar.',
+      slowMsg: 'This is taking longer than usual. Keep waiting or try again.',
+      timeoutMsg: 'The response took too long, so the request was stopped. Please try again.',
+      copiedChecklist: 'Checklist copied — paste it into your notes or chat.',
+      checklistFail: 'Could not copy the checklist. Please try again.',
+      sharedChallenge: 'Challenge shared.',
+      searchEmptyTitle: 'No matching category',
+      searchShowAll: 'Show all categories',
+      shareTitle: 'Blind Verdict Court — same bracket challenge',
+      shareText: 'Can you beat my blind pick on this exact bracket?',
+      streakToday: 'done today',
+      streakPending: 'not played today yet',
+      reload: 'Reload'
     },
     ko: {
       round: function (n, total) { return '제 ' + n + ' / ' + total + ' 회'; },
@@ -87,13 +99,31 @@
       pngOk: '영수증 PNG를 저장했습니다.',
       pngFail: 'PNG를 만들지 못했습니다. 화면을 캡처해 주세요.',
       verdictMissing: '영수증 데이터를 읽지 못했습니다. 페이지를 새로고침해 주세요.',
-      copyErr: '복사하지 못했습니다. 주소창의 주소를 직접 복사해 주세요.'
+      copyErr: '복사하지 못했습니다. 주소창의 주소를 직접 복사해 주세요.',
+      slowMsg: '응답이 평소보다 느립니다. 조금 더 기다리거나 다시 시도해 주세요.',
+      timeoutMsg: '응답이 너무 오래 걸려 요청을 멈췄습니다. 다시 시도해 주세요.',
+      copiedChecklist: '체크리스트를 복사했습니다. 메모나 채팅에 붙여 넣으세요.',
+      checklistFail: '체크리스트를 복사하지 못했습니다. 다시 시도해 주세요.',
+      sharedChallenge: '도전장을 공유했습니다.',
+      searchEmptyTitle: '찾는 카테고리가 없습니다',
+      searchShowAll: '전체 카테고리 보기',
+      shareTitle: '블라인드 결정장애 재판소 — 같은 대진표 도전장',
+      shareText: '이 대진표에서 내 블라인드 선택을 이길 수 있나요?',
+      streakToday: '오늘 재판 완료',
+      streakPending: '오늘 아직 재판 전',
+      reload: '다시 불러오기'
     }
   };
   var T = I18N[LANG] || I18N.en;
 
   var LOG_KEY = 'blindcourt.log.v1';
   var NAME_KEY = 'blindcourt.by.v1';
+  var STREAK_KEY = 'blindcourt.streak.v1';
+  // Slow-response / timeout budgets for the duel fetches. E2E can override
+  // them through window.__COURT_TIMING = {slow: ms, timeout: ms}.
+  var COURT_TIMING = (typeof window !== 'undefined' && window.__COURT_TIMING) || {};
+  var SLOW_MS = Number(COURT_TIMING.slow) > 0 ? Number(COURT_TIMING.slow) : 4000;
+  var TIMEOUT_MS = Number(COURT_TIMING.timeout) > 0 ? Number(COURT_TIMING.timeout) : 20000;
   var PALETTE = {
     paper: '#F6F2EA',
     receipt: '#FFFEFA',
@@ -283,6 +313,84 @@
   }
 
   // ----------------------------------------------------------------------- //
+  // v2.3 daily streak (localStorage only, never sent to a server)
+  //   { days: ['YYYY-MM-DD', ...], last_date, streak, pct_sum, pct_count }
+  // Mirrors insights.streak_from_dates on the server side.
+  // ----------------------------------------------------------------------- //
+  function pad2(n) { return (n < 10 ? '0' : '') + n; }
+  function dateStr(d) {
+    return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+  }
+  function parseDateStr(s) {
+    var p = String(s || '').split('-');
+    return new Date(Number(p[0]) || 1970, (Number(p[1]) || 1) - 1, Number(p[2]) || 1);
+  }
+  function computeStreak(days, todayStr) {
+    var set = {};
+    (days || []).forEach(function (d) {
+      if (typeof d === 'string' && d.length >= 10) set[d.slice(0, 10)] = true;
+    });
+    if (!todayStr) return 0;
+    var cur = parseDateStr(todayStr);
+    // a streak stays alive if today has no verdict yet: count back from yesterday
+    if (!set[todayStr]) cur.setDate(cur.getDate() - 1);
+    var n = 0;
+    while (set[dateStr(cur)]) {
+      n += 1;
+      cur.setDate(cur.getDate() - 1);
+    }
+    return n;
+  }
+  function getStreakState() {
+    var raw = null;
+    try { raw = localStorage.getItem(STREAK_KEY); } catch (e) { raw = null; }
+    var st = safeJson(raw);
+    if (!st || typeof st !== 'object') st = {};
+    if (!Array.isArray(st.days)) st.days = [];
+    if (typeof st.pct_sum !== 'number') st.pct_sum = 0;
+    if (typeof st.pct_count !== 'number') st.pct_count = 0;
+    return st;
+  }
+  function saveStreakState(st) {
+    try { localStorage.setItem(STREAK_KEY, JSON.stringify(st)); } catch (e) { /* private mode */ }
+  }
+  function recordVerdictDay(pct, todayStr) {
+    var st = getStreakState();
+    var today = todayStr || dateStr(new Date());
+    if (st.days.indexOf(today) < 0) st.days.push(today);
+    st.days = st.days.slice(-90);
+    st.last_date = today;
+    st.streak = computeStreak(st.days, today);
+    if (typeof pct === 'number' && !isNaN(pct)) {
+      st.pct_sum += pct;
+      st.pct_count += 1;
+    }
+    saveStreakState(st);
+    renderStreak();
+    return st;
+  }
+  function renderStreak() {
+    var bar = $('[data-streak]');
+    if (!bar) return;
+    var today = bar.dataset.today || dateStr(new Date());
+    var suffix = bar.dataset.daysSuffix || (LANG === 'ko' ? '일' : 'd');
+    var st = getStreakState();
+    var streak = computeStreak(st.days, today);
+    var daysEl = $('[data-streak-days]', bar);
+    if (daysEl) daysEl.textContent = streak + suffix;
+    var countEl = $('[data-streak-count]', bar);
+    if (countEl) countEl.textContent = String(st.pct_count || 0);
+    var avgEl = $('[data-streak-avg]', bar);
+    if (avgEl) avgEl.textContent = st.pct_count > 0 ? (Math.round((st.pct_sum / st.pct_count) * 10) / 10) + '%' : '—';
+    var stateEl = $('[data-streak-state]', bar);
+    if (stateEl) stateEl.textContent = st.days.indexOf(today) >= 0 ? T.streakToday : T.streakPending;
+    bar.dataset.streakValue = String(streak);
+  }
+  function initStreak() {
+    renderStreak();
+  }
+
+  // ----------------------------------------------------------------------- //
   // category search
   // ----------------------------------------------------------------------- //
   function initSearch() {
@@ -302,9 +410,41 @@
       results.appendChild(p);
     }
 
+    function showEmpty(q) {
+      results.innerHTML = '';
+      var box = document.createElement('div');
+      box.className = 'empty-state';
+      box.setAttribute('role', 'status');
+      box.setAttribute('data-empty-state', '');
+      var t = document.createElement('p');
+      t.className = 'empty-state-title';
+      t.textContent = T.searchEmptyTitle;
+      var m = document.createElement('p');
+      m.className = 'empty-state-msg';
+      m.textContent = T.searchEmpty(q);
+      var acts = document.createElement('p');
+      acts.className = 'empty-state-actions';
+      var allBtn = document.createElement('button');
+      allBtn.type = 'button';
+      allBtn.className = 'btn btn-ink';
+      allBtn.textContent = T.searchShowAll;
+      allBtn.addEventListener('click', function () { input.value = ''; run(''); });
+      var retry = document.createElement('button');
+      retry.type = 'button';
+      retry.className = 'btn';
+      retry.textContent = T.retry;
+      retry.addEventListener('click', function () { run(q); });
+      acts.appendChild(allBtn);
+      acts.appendChild(retry);
+      box.appendChild(t);
+      box.appendChild(m);
+      box.appendChild(acts);
+      results.appendChild(box);
+    }
+
     function renderRows(cats, q) {
       if (!cats.length) {
-        showMessage(T.searchEmpty(q), 'cat-empty');
+        showEmpty(q);
         return;
       }
       results.innerHTML = '';
@@ -349,6 +489,12 @@
         .catch(function (err) {
           if (mySeq !== seq) return;
           showMessage((err && err.message) || T.searchFail, 'cat-err');
+          var retry = document.createElement('button');
+          retry.type = 'button';
+          retry.className = 'btn btn-sm';
+          retry.textContent = T.retry;
+          retry.addEventListener('click', function () { run(q); });
+          results.appendChild(retry);
         });
     }
 
@@ -444,6 +590,36 @@
         }).catch(function () {
           say(T.copiedFail, false);
         });
+      } else if (action === 'copy-checklist') {
+        ev.preventDefault();
+        var checklist = btn.dataset.copyText || '';
+        if (!checklist) { say(T.checklistFail, false); return; }
+        copyText(checklist).then(function () {
+          say(T.copiedChecklist);
+        }).catch(function () {
+          say(T.checklistFail, false);
+        });
+      } else if (action === 'share-challenge') {
+        ev.preventDefault();
+        if (!challengeBase) return;
+        var shareUrl = location.origin + withBy(challengeBase);
+        var doCopy = function () {
+          copyText(shareUrl).then(function () {
+            say(T.copiedChallenge);
+          }).catch(function () {
+            say(T.challengeFail, false);
+          });
+        };
+        if (navigator.share && window.isSecureContext) {
+          navigator.share({ title: T.shareTitle, text: T.shareText, url: shareUrl }).then(function () {
+            say(T.sharedChallenge);
+          }).catch(function (err) {
+            if (err && err.name === 'AbortError') return;
+            doCopy();
+          });
+        } else {
+          doCopy();
+        }
       } else if (action === 'copy-challenge') {
         ev.preventDefault();
         if (!challengeBase) return;
@@ -458,7 +634,18 @@
     });
   }
 
-  function initStaticReceipt() {
+  function initStaticReceipts() {
+    var units = $$('[data-receipt-unit]');
+    if (units.length) {
+      units.forEach(function (unit) {
+        var slot = $('[data-verdict-slot][data-verdict]', unit);
+        if (!slot) return;
+        var v = safeJson(slot.dataset.verdict);
+        initReceiptActions($('.receipt-actions', unit), v);
+      });
+      return;
+    }
+    // legacy layout: receipt slot + actions as siblings
     var slot = $('[data-verdict-slot][data-verdict]');
     if (!slot) return;
     var v = safeJson(slot.dataset.verdict);
@@ -550,11 +737,12 @@
       window.setTimeout(function () { announcer.textContent = text; }, 30);
     }
 
-    function showLoading(msg, sub) {
+    function showLoading(msg, sub, retryFn) {
       body.innerHTML = '';
       var d = document.createElement('div');
       d.className = 'stage-loading';
       d.setAttribute('role', 'status');
+      d.setAttribute('aria-live', 'polite');
       d.textContent = msg;
       var dots = document.createElement('span');
       dots.className = 'dots';
@@ -565,7 +753,63 @@
         small.textContent = sub;
         d.appendChild(small);
       }
+      // v2.3 slow-response state: hidden until SLOW_MS passes, then shows the
+      // slowing notice plus an immediate retry button (data-slow-retry).
+      var slow = document.createElement('div');
+      slow.className = 'stage-slow';
+      slow.setAttribute('data-slow', '');
+      slow.hidden = true;
+      var st = document.createElement('p');
+      st.className = 'stage-slow-msg';
+      st.textContent = T.slowMsg;
+      slow.appendChild(st);
+      if (retryFn) {
+        var rb = document.createElement('button');
+        rb.type = 'button';
+        rb.className = 'btn btn-sm';
+        rb.setAttribute('data-slow-retry', '');
+        rb.textContent = T.retry;
+        rb.addEventListener('click', retryFn);
+        slow.appendChild(rb);
+      }
+      d.appendChild(slow);
       body.appendChild(d);
+    }
+
+    function markSlow() {
+      var el = $('[data-slow]', body);
+      if (el) el.hidden = false;
+    }
+
+    // fetch + JSON with two timers: SLOW_MS -> reveal the slow notice,
+    // TIMEOUT_MS -> abort and reject with 'TIMEOUT' (caught -> timeout message + retry).
+    function fetchJsonTimed(url, opts) {
+      opts = opts || {};
+      var ctrl = null;
+      try { ctrl = new AbortController(); } catch (e) { ctrl = null; }
+      var o = {};
+      for (var k in opts) if (Object.prototype.hasOwnProperty.call(opts, k)) o[k] = opts[k];
+      if (ctrl) o.signal = ctrl.signal;
+      var settled = false;
+      var slowTimer = null;
+      var killTimer = null;
+      var cleanup = function () { clearTimeout(slowTimer); clearTimeout(killTimer); };
+      var slowP = new Promise(function (resolve) {
+        slowTimer = setTimeout(function () { if (!settled) resolve('slow'); }, SLOW_MS);
+      });
+      var timeoutP = new Promise(function (_, reject) {
+        killTimer = setTimeout(function () {
+          if (settled) return;
+          if (ctrl) { try { ctrl.abort(); } catch (e) { /* ignore */ } }
+          reject(new Error('TIMEOUT'));
+        }, TIMEOUT_MS);
+      });
+      var fetchP = fetch(url, o).then(function (res) {
+        return res.json().catch(function () { return null; }).then(function (data) { return { res: res, data: data }; });
+      });
+      fetchP.then(function () { settled = true; cleanup(); }, function () { settled = true; cleanup(); });
+      slowP.then(function (tag) { if (tag === 'slow' && !settled) markSlow(); });
+      return Promise.race([fetchP, timeoutP]);
     }
 
     function showError(message, retryLabel, retryFn) {
@@ -597,16 +841,17 @@
       body.appendChild(box);
     }
 
+    var reqSeq = 0;
+
     function loadBracket() {
+      var mySeq = ++reqSeq;
       state.active = true;
       state.busy = true;
-      showLoading(T.loadingTitle, T.loadingSub);
+      showLoading(T.loadingTitle, T.loadingSub, loadBracket);
       var url = '/api/bracket?category=' + encodeURIComponent(cfg.category) + '&seed=' + cfg.seed + '&rounds=' + cfg.rounds + '&lang=' + encodeURIComponent(LANG);
-      fetch(url, { headers: { 'Accept': 'application/json' } })
-        .then(function (res) {
-          return res.json().catch(function () { return null; }).then(function (data) { return { res: res, data: data }; });
-        })
+      fetchJsonTimed(url, { headers: { 'Accept': 'application/json' } })
         .then(function (r) {
+          if (mySeq !== reqSeq) return;
           var data = r.data;
           if (!r.res.ok || !data || !data.ok) {
             throw new Error((data && data.error && data.error.message) || T.loadFail);
@@ -620,8 +865,10 @@
           renderRound();
         })
         .catch(function (err) {
+          if (mySeq !== reqSeq) return;
           state.busy = false;
-          showError((err && err.message) || T.loadFail, T.retry, loadBracket);
+          var msg = (err && err.message === 'TIMEOUT') ? T.timeoutMsg : ((err && err.message) || T.loadFail);
+          showError(msg, T.retry, loadBracket);
         });
     }
 
@@ -722,7 +969,8 @@
     function finish() {
       state.finished = true;
       state.busy = true;
-      showLoading(T.judgingTitle, T.judgingSub);
+      var mySeq = ++reqSeq;
+      showLoading(T.judgingTitle, T.judgingSub, function () { finish(); });
       var payload = {
         category: cfg.category,
         seed: cfg.seed,
@@ -733,15 +981,13 @@
       if (cfg.rival && cfg.rival.pick) {
         payload.rival = { pick: cfg.rival.pick, by: cfg.rival.by || '' };
       }
-      fetch('/api/verdict', {
+      fetchJsonTimed('/api/verdict', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
         body: JSON.stringify(payload)
       })
-        .then(function (res) {
-          return res.json().catch(function () { return null; }).then(function (data) { return { res: res, data: data }; });
-        })
         .then(function (r) {
+          if (mySeq !== reqSeq) return;
           var data = r.data;
           if (!r.res.ok || !data || !data.ok) {
             throw new Error((data && data.error && data.error.message) || T.verdictFail);
@@ -749,7 +995,9 @@
           showReceipt(data);
         })
         .catch(function (err) {
-          showError((err && err.message) || T.verdictFail, T.retryVerdict, function () {
+          if (mySeq !== reqSeq) return;
+          var msg = (err && err.message === 'TIMEOUT') ? T.timeoutMsg : ((err && err.message) || T.verdictFail);
+          showError(msg, T.retryVerdict, function () {
             state.finished = false;
             state.busy = false;
             finish();
@@ -788,6 +1036,9 @@
         title: v.verdict.title,
         path: v.share.receipt_path
       });
+
+      // v2.3 daily streak: record today's verdict date + AI compliance %
+      recordVerdictDay(v.ai_compliance_pct);
 
       try {
         window.history.replaceState(null, '', v.share.receipt_path);
@@ -1171,14 +1422,36 @@
   }
 
   // ----------------------------------------------------------------------- //
+  function initGlobalUi() {
+    // Empty-state / error cards: any [data-reload] reloads the page
+    document.addEventListener('click', function (ev) {
+      var btn = ev.target.closest ? ev.target.closest('[data-reload]') : null;
+      if (!btn) return;
+      ev.preventDefault();
+      window.location.reload();
+    });
+  }
+
   function boot() {
     bindArt(document);
+    initGlobalUi();
     $$('[data-court]').forEach(initCourt);
-    initStaticReceipt();
+    initStaticReceipts();
     initJury(document);
     initSearch();
     initLog();
+    initStreak();
   }
+
+  // Test hooks (E2E / unit verification of the streak rule in a real browser)
+  window.__blindcourtTest = {
+    computeStreak: computeStreak,
+    recordVerdictDay: recordVerdictDay,
+    renderStreak: renderStreak,
+    getStreakState: getStreakState,
+    dateStr: dateStr,
+    STREAK_KEY: STREAK_KEY
+  };
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
   else boot();

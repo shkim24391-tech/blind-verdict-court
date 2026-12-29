@@ -451,17 +451,26 @@ class JuryHttpTests(unittest.TestCase):
         return [c for c in self.transport.calls if c["path"].startswith("/entities/")]
 
     def test_blind_stage_never_contains_jury(self):
-        before = len(self._entity_calls())
+        # v2.3: the active court section stays blind; the AI jury only appears on the
+        # sample receipt of ANOTHER category (and on a finished verdict receipt).
         st, html = self.text("/c/content-music?seed=1&lang=en")
         self.assertEqual(st, 200)
-        for forbidden in ("data-jury", "AI Jury", "Jury Deliberation", "juror", "배심원"):
-            self.assertNotIn(forbidden, html)
+        court_start = html.index('<section class="court" id="court"')
+        court_end = html.index("</section>", court_start) + len("</section>")
+        court_html = html[court_start:court_end]
+        for forbidden in ("data-jury", "AI Jury", "Jury Deliberation", "juror", "data-receipt", "배심원"):
+            self.assertNotIn(forbidden, court_html, forbidden)
+        # the sample receipt is built from a DIFFERENT category than the active duel
+        sample_at = html.index('id="sample-receipt"')
+        self.assertNotIn('data-cat="content-music"', html[sample_at : sample_at + 300])
+        self.assertIn("SAMPLE VERDICT RECEIPT", html)
+        # the bracket API itself stays blind and never calls an entity overview
+        before = len(self._entity_calls())
         st, d = self.jget("/api/bracket?category=content-music&seed=1&rounds=5&lang=en")
         self.assertEqual(st, 200)
         blob = json.dumps(d, ensure_ascii=False)
         self.assertNotIn("jury", blob.lower())
         self.assertNotIn("data-jury", blob)
-        # the bracket API / duel page must never call the entity overview
         self.assertEqual(len(self._entity_calls()), before)
 
     def test_1_verdict_api_builds_per_model_jury_only_after_finish(self):

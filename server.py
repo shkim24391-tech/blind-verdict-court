@@ -27,6 +27,7 @@ from urllib.parse import quote, unquote, urlsplit
 
 import court as C
 import i18n
+import insights as INS
 import media as MEDIA
 import og as OG
 import templates as T
@@ -40,7 +41,7 @@ from genrank_client import (
     GenRankUnavailable,
 )
 
-VERSION = "2.0.0"
+VERSION = "2.3.0"
 SERVICE = "blind-verdict-court"
 SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
@@ -179,6 +180,8 @@ class CourtApp:
         self._models: dict[str, tuple[list[str], float]] = {}
         self._model_panels: dict[str, tuple[list[dict], float]] = {}
         self._jurors: dict[tuple, tuple[dict, float]] = {}
+        self._insights: dict[tuple, tuple[dict, float]] = {}
+        self._samples: dict[tuple, tuple[dict, float]] = {}
         self._og_cache: dict = {}
         self._og_cache_order: list = []
         if media_resolver is not None:
@@ -292,6 +295,142 @@ class CourtApp:
             self._jurors[ck] = (jury, time.time())
         return jury
 
+    # -- v2.3 data discovery / insights + sample receipt -------------------- #
+    def category_insights(self, lang: str, key: str, info: dict | None, *, limit: int = INS.INSIGHT_SAMPLE_LIMIT) -> dict | None:
+        """Real-data discoveries for a category (model divergence, hidden underdog, top-3 dominance).
+
+        Uses ``GET /categories/{key}/rankings`` (already loaded as *info*), then the
+        per-model overview of the top ``limit`` brands via ``GET /entities/{slug}/overview``
+        (disk cache + ETag in the client, 30-min memory cache here) and the panel
+        from ``GET /models``. A failed overview never breaks the page: the payload
+        simply reports fewer ``candidates_checked`` and the card shows an honest
+        empty state. Never raises.
+        """
+        if not info or not info.get("rows"):
+            try:
+                return INS.build_insights(info or {"key": key, "rows": []}, self.model_panel(lang), {}, lang=lang, sample_limit=limit)
+            except Exception:  # pragma: no cover - insights must never break a page
+                return None
+        rows = info.get("rows") or []
+        sig = tuple(r.get("slug") for r in rows[:limit])
+        ck = (lang, key, info.get("week_start"), sig, limit)
+        with self._lock:
+            now = time.time()
+            hit = self._insights.get(ck)
+            if hit is not None and (now - hit[1]) < INS.INSIGHT_TTL_SECONDS:
+                return hit[0]
+        cl = self.client_for(lang)
+        overviews = {}
+        failures = 0
+        for row in rows[:limit]:
+            slug = row.get("slug")
+            if not slug:
+                continue
+            try:
+                overviews[slug] = cl.get_entity_overview(slug)
+            except GenRankError:
+                failures += 1
+            except Exception:  # pragma: no cover - defensive
+                failures += 1
+        try:
+            payload = INS.build_insights(info, self.model_panel(lang), overviews, lang=lang, sample_limit=limit)
+        except Exception:  # pragma: no cover - defensive
+            return None
+        payload["overview_failures"] = failures
+        with self._lock:
+            if len(self._insights) >= 64:
+                self._insights.clear()
+            self._insights[ck] = (payload, time.time())
+        return payload
+
+    def _featured_pool_keys(self, lang: str) -> list[str]:
+        cl = self.client_for(lang)
+        pool = C.featured_for(lang, live=cl.live)
+        idx = self.try_index(lang)
+        keys = []
+        for f in pool:
+            k = f.get("key")
+            if not k or k in keys:
+                continue
+            if idx is not None:
+                item = idx.by_key.get(k)
+                if not item or not item["playable"]:
+                    continue
+            keys.append(k)
+        if not keys:
+            keys = [f["key"] for f in C.featured_for(lang, live=False)]
+        return keys
+
+    def _next_category(self, lang: str, current_key: str) -> dict:
+        """The next topic to continue with after a verdict (featured pool, deterministic)."""
+        keys = self._featured_pool_keys(lang)
+        idx = self.try_index(lang)
+        others = [k for k in keys if k != current_key] or list(keys)
+        if not others:
+            return {"key": "", "name": "", "path": "/#categories"}
+        if current_key in keys:
+            pick = others[(keys.index(current_key) + 1) % len(others)] if len(others) > 1 else others[0]
+        else:
+            pick = others[sum(ord(ch) for ch in str(current_key)) % len(others)]
+        item = idx.by_key.get(pick) if idx else None
+        if idx is not None and item is not None:
+            name = idx.name(item, lang)
+        else:
+            pool = C.featured_for(lang, live=self.client_for(lang).live)
+            match = next((f for f in pool if f.get("key") == pick), None) or {}
+            name = match.get("name_en") if lang == "en" else (match.get("name_ko") or match.get("name_en"))
+            name = name or pick
+        return {"key": pick, "name": name, "path": C.local_category_path(pick)}
+
+    def _sample_category_key(self, lang: str, exclude_key: str | None = None) -> str | None:
+        """Pick a real featured category DIFFERENT from the active one for the sample receipt."""
+        keys = [k for k in self._featured_pool_keys(lang) if k != exclude_key]
+        if not keys:
+            keys = [k for k in self._featured_pool_keys(lang)]
+        if not keys:
+            return None
+        now = C.kst_now()
+        return keys[now.timetuple().tm_yday % len(keys)]
+
+    def sample_verdict(self, lang: str, exclude_key: str | None = None) -> dict | None:
+        """A real, complete verdict receipt from another category (never raises).
+
+        Built with the same ``C.build_bracket`` -> ``C.grade`` -> ``ai_jury`` path as
+        a player's own finish, on a different category than the active duel, so the
+        landing page shows the real core result without spoiling the active bracket.
+        """
+        key = self._sample_category_key(lang, exclude_key)
+        if not key:
+            return None
+        date_str = C.kst_date_str()
+        ck = (lang, key, date_str)
+        with self._lock:
+            hit = self._samples.get(ck)
+            if hit is not None and (time.time() - hit[1]) < 1800:
+                return hit[0]
+        rounds = C.ROUNDS_DEFAULT
+        seed = C.daily_seed(key, date_str)
+        picks = "ababa"
+        try:
+            cl = self.client_for(lang)
+            body = cl.get_category_rankings(key, limit=20)
+            info = C.category_info_from_rankings(body, lang)
+            bracket = C.build_bracket(info["rows"], key, seed, rounds, lang=lang)
+            verdict = C.grade(bracket, picks, info, lang=lang)
+        except Exception:  # sample receipt is optional decoration; never break the page
+            return None
+        verdict["sample"] = True
+        try:
+            verdict["jury"] = self.ai_jury(lang, verdict, info)
+        except Exception:  # pragma: no cover - defensive
+            verdict["jury"] = {}
+        verdict["next_category"] = self._next_category(lang, key)
+        with self._lock:
+            if len(self._samples) >= 32:
+                self._samples.clear()
+            self._samples[ck] = (verdict, time.time())
+        return verdict
+
     # -- template context -------------------------------------------------- #
     def ctx(self, lang: str, week=None, methodology=None) -> dict:
         cl = self.client_for(lang)
@@ -394,8 +533,10 @@ class CourtApp:
         info = None
         bracket_public = None
         court_error = None
+        stale = False
         try:
             body = cl.get_category_rankings(key, limit=20)
+            stale = bool(cl.last_stale)
             info = C.category_info_from_rankings(body, lang)
             br = C.build_bracket(info["rows"], key, seed, rounds, lang=lang)
             bracket_public = self._bracket_public(br, info, lang)
@@ -403,6 +544,11 @@ class CourtApp:
             court_error = str(exc)
         except GenRankError as exc:
             court_error = exc.message
+            stale = bool(cl.last_stale)
+        insights = self.category_insights(lang, key, info) if info else None
+        if cl.last_stale:
+            stale = True
+        sample = self.sample_verdict(lang, exclude_key=key)
 
         ed = cl.cached_edition()
         cat_name = (C.category_name(info, lang) if info else "") or idx.name(item, lang)
@@ -434,10 +580,13 @@ class CourtApp:
             rounds=rounds,
             chips=chips,
             extra_chips=extra,
+            insights=insights,
+            sample=sample,
+            stale=stale,
         )
         return html_response(page)
 
-    def category(self, lang: str, key: str) -> Response:
+    def category(self, lang: str, key: str, query: dict | None = None) -> Response:
         try:
             idx = self.index(lang)
         except GenRankError as exc:
@@ -454,15 +603,19 @@ class CourtApp:
             )
         parent = idx.by_key.get(cat.get("parent_key")) if cat.get("parent_key") else None
         children = idx.children(key)
-        seed = C.daily_seed(key, C.kst_date_str())
+        # v2.3: honour ?seed= (like /vs and /r) so a deterministic duel like
+        # /c/animals-dogs?seed=508224 (말티푸 vs 래브라도 리트리버) is reproducible.
+        seed = C.parse_seed((query or {}).get("seed")) or C.daily_seed(key, C.kst_date_str())
         rounds = C.ROUNDS_DEFAULT
         cl = self.client_for(lang)
         info = None
         bracket_public = None
         court_error = None
+        stale = False
         if cat["playable"]:
             try:
                 body = cl.get_category_rankings(key, limit=20)
+                stale = bool(cl.last_stale)
                 info = C.category_info_from_rankings(body, lang)
                 br = C.build_bracket(info["rows"], key, seed, rounds, lang=lang)
                 bracket_public = self._bracket_public(br, info, lang)
@@ -470,6 +623,11 @@ class CourtApp:
                 court_error = str(exc)
             except GenRankError as exc:
                 court_error = exc.message
+                stale = bool(cl.last_stale)
+        insights = self.category_insights(lang, key, info) if (cat["playable"] and info) else None
+        if cl.last_stale:
+            stale = True
+        sample = self.sample_verdict(lang, exclude_key=key) if cat["playable"] else None
         ed = cl.cached_edition()
         week = (info or {}).get("week_start") or ed.get("week_start")
         method = (info or {}).get("methodology_version") or ed.get("methodology_version")
@@ -483,6 +641,9 @@ class CourtApp:
             court_error=court_error,
             seed=seed,
             rounds=rounds,
+            insights=insights,
+            sample=sample,
+            stale=stale,
         )
         return html_response(page)
 
@@ -643,6 +804,7 @@ class CourtApp:
         rival = {"pick": vp, "by": vb or None} if (len(vp) == rounds and all(ch in "ab" for ch in vp)) else None
         try:
             info, bracket = self._load_bracket(lang, key, seed, rounds)
+            stale = bool(self.client_for(lang).last_stale)
             verdict = C.grade(bracket, picks, info, by=by or None, rival=rival, lang=lang)
         except C.BracketError as exc:
             return self.error_page(lang, 422, i18n.L(lang, "Could not build the bracket", "대진표를 만들 수 없습니다"), str(exc), back_href=back, back_label=i18n.L(lang, "Back to this category's court", "이 카테고리 법정으로"))
@@ -651,7 +813,8 @@ class CourtApp:
         except GenRankError as exc:
             return self.client_error_response(exc, api=False, lang=lang)
         verdict["jury"] = self.ai_jury(lang, verdict, info)
-        page = T.receipt_page(ctx=self.ctx(lang, week=verdict["category"].get("week_start"), methodology=verdict["category"].get("methodology_version")), verdict=verdict)
+        verdict["next_category"] = self._next_category(lang, key)
+        page = T.receipt_page(ctx=self.ctx(lang, week=verdict["category"].get("week_start"), methodology=verdict["category"].get("methodology_version")), verdict=verdict, stale=stale)
         return html_response(page)
 
     # ------------------------------------------------------------------ #
@@ -846,10 +1009,37 @@ class CourtApp:
         except GenRankError as exc:
             return self.client_error_response(exc, api=True, lang=lang)
         verdict["jury"] = self.ai_jury(lang, verdict, info)
+        verdict["next_category"] = self._next_category(lang, key)
         receipt_html = T.render_receipt(verdict, base=self.base_url)
         actions_html = T.render_receipt_actions(verdict, base=self.base_url)
         jury_html = T.render_ai_jury(verdict)
         return json_response({"ok": True, "verdict": verdict, "receipt_html": receipt_html, "actions_html": actions_html, "jury_html": jury_html})
+
+    def api_insights(self, lang: str, query: dict) -> Response:
+        """GET /api/insights?category={key}&lang=xx — the v2.3 data-discovery payload (real API v2 only)."""
+        key = (query.get("category") or "").strip()
+        if not key:
+            return error_json(400, "VALIDATION_ERROR", i18n.L(lang, "The category parameter is required.", "category 파라미터가 필요합니다."))
+        try:
+            idx = self.index(lang)
+        except GenRankError as exc:
+            return self.client_error_response(exc, api=True, lang=lang)
+        cat = idx.by_key.get(key)
+        if not cat:
+            return error_json(404, "UNKNOWN_CATEGORY", i18n.L(lang, "That category does not exist.", "그런 카테고리가 없습니다."))
+        if not cat["playable"]:
+            return error_json(422, "CATEGORY_NOT_PLAYABLE", i18n.L(lang, "This category does not have enough ranked items for insights.", "이 카테고리는 순위가 충분하지 않아 분석을 계산할 수 없습니다."))
+        try:
+            body = self.client_for(lang).get_category_rankings(key, limit=20)
+            info = C.category_info_from_rankings(body, lang)
+            ins = self.category_insights(lang, key, info)
+        except C.BracketError as exc:
+            return error_json(422, "NO_RANKING_DATA", str(exc))
+        except GenRankError as exc:
+            return self.client_error_response(exc, api=True, lang=lang)
+        if ins is None:
+            return error_json(503, "INSIGHTS_UNAVAILABLE", i18n.L(lang, "Insights could not be computed right now.", "지금은 분석을 계산할 수 없습니다."))
+        return json_response({"ok": True, "insights": ins, "attribution": C.attribution(lang), "source": "GenRank.com"}, headers={"Cache-Control": "public, max-age=60"})
 
     # ------------------------------------------------------------------ #
     # media endpoints
@@ -1130,6 +1320,8 @@ class CourtHandler(BaseHTTPRequestHandler):
                 return app.api_health(lang)
             if path == "/api/categories":
                 return app.api_categories(lang, query)
+            if path == "/api/insights":
+                return app.api_insights(lang, query)
             if path == "/api/bracket":
                 return app.api_bracket(lang, query)
             if path == "/api/media":
@@ -1146,7 +1338,7 @@ class CourtHandler(BaseHTTPRequestHandler):
         if len(segs) == 2:
             prefix, slug = segs[0], segs[1]
             if prefix == "c":
-                return app.category(lang, slug.lower())
+                return app.category(lang, slug.lower(), query)
             if prefix == "e":
                 return app.entity(lang, slug)
             if prefix == "q":

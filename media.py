@@ -1,11 +1,20 @@
-"""Visual resolver for blind A-vs-B duel cards (v2).
+"""Visual resolver for blind A-vs-B duel cards (v2.2 — 3-tier real photo lookup).
 
 Two layers, both blind-safe (no rank, score, delta or #1 badge ever appears):
 
-1. **Real images** — Wikipedia REST/Action API thumbnail for the entity name,
-   resolved server-side and cached on disk under ``data/media_cache/``
-   (git-ignored). Only ``https://upload.wikimedia.org/...`` thumbnail URLs are
-   accepted.
+1. **Real photos** — resolved server-side and cached on disk under
+   ``data/media_cache/`` (git-ignored). Only ``https://upload.wikimedia.org/...``
+   / ``https://thumb.wikimedia.org/...`` HTTPS URLs are accepted. Three tiers:
+
+   * **Tier 1 — native Wikipedia** (``ko`` or ``en``) pageimages / search,
+     the original fast path (with the v2.1 zero-crop ``fit`` rules).
+   * **Tier 2 — cross-language Wikipedia**: for Korean entries that miss the
+     Korean Wikipedia (``말티푸`` …), map to the English title via the entity's
+     English name, a compact KO→EN table, or ``ko.wikipedia`` langlinks, then
+     resolve the English pageimage with category context (``dog``, ``coffee`` …).
+   * **Tier 3 — Wikimedia Commons photo search**: ``generator=search`` in the
+     File namespace, strictly filtered to real photographs (JPEG/PNG/WebP,
+     ≥300px wide, sane aspect ratio, no SVG/PDF, no logos/icons/maps/flags).
 2. **Editorial SVG poster card** — ``poster_svg()`` renders a bespoke
    cream/ink/vermilion/forest newspaper poster (big serif monogram + a
    category-specific line-art motif + halftone texture) so a card is never a
@@ -43,6 +52,170 @@ NONE_TTL = 3 * 86400
 ERR_TTL = 2 * 3600
 _ALLOWED_HOSTS = ("upload.wikimedia.org", "thumb.wikimedia.org")
 _STOP = {"the", "a", "an", "of", "and", "&", "la", "le", "el", "de", "for", "with"}
+
+# v2.2: cache schema version. v1 entries saved a plain "none" for a Tier-1-only
+# miss (the text poster fallback); those are treated as stale and re-resolved
+# through Tier 2/3 the next time they are read.
+CACHE_VERSION = 2
+
+# Tier 3 — Wikimedia Commons photo search guard rails.
+COMMONS_API = "https://commons.wikimedia.org/w/api.php"
+COMMONS_OK_MIME = ("image/jpeg", "image/png", "image/webp")
+COMMONS_MIN_WIDTH = 300
+COMMONS_MIN_HEIGHT = 200
+COMMONS_MIN_RATIO = 0.55  # width / height bounds (reject banners, strips, extreme panos)
+COMMONS_MAX_RATIO = 2.6
+_COMMONS_RESULTS = 6
+
+# Logo / icon / map / flag style files are never real photos.
+_NON_PHOTO_RE = re.compile(
+    r"(?:^|[^a-z0-9])(logos?|icons?|maps?|flags?|emblems?|coat[ _-]of[ _-]arms|wordmarks?|seals?|symbols?|diagrams?|charts?|banners?|screenshots?)(?:[^a-z0-9]|$)",
+    re.IGNORECASE,
+)
+# Commons-only extra rejects: documents, prints, banknotes, maps-of … not photographs.
+_COMMONS_REJECT_RE = re.compile(
+    r"(?:^|[^a-z0-9])(manuscripts?|posters?|banknotes?|coins?|proofs?|locator|orthographic|projections?|colones?)(?:[^a-z0-9]|$)",
+    re.IGNORECASE,
+)
+
+# Compact KO → EN title table for popular breeds / brands / foods. Used as a
+# Tier-2/Tier-3 query seed when the Korean name has no Korean Wikipedia page
+# (e.g. 말티푸 has no ko article, en has no article either → Commons search).
+_KO_EN_OVERRIDES = {
+    # Dogs
+    "말티푸": "Maltipoo",
+    "말티즈": "Maltese dog",
+    "비숑 프리제": "Bichon Frise",
+    "비숑": "Bichon Frise",
+    "포메라니안": "Pomeranian dog",
+    "푸들": "Poodle",
+    "토이 푸들": "Toy Poodle",
+    "스탠다드 푸들": "Standard Poodle",
+    "푸들 (토이 / 미니어처)": "Toy Poodle",
+    "시추": "Shih Tzu",
+    "치와와": "Chihuahua (dog breed)",
+    "웰시 코기": "Welsh Corgi",
+    "코기": "Welsh Corgi",
+    "골든 리트리버": "Golden Retriever",
+    "래브라도 리트리버": "Labrador Retriever",
+    "진돗개": "Korean Jindo",
+    "시바견": "Shiba Inu",
+    "보더 콜리": "Border Collie",
+    "믹스견": "Mixed-breed dog",
+    "요크셔테리어": "Yorkshire Terrier",
+    "요크셔 테리어": "Yorkshire Terrier",
+    "캐벌리어 킹 찰스 스패니얼": "Cavalier King Charles Spaniel",
+    "그레이트 데인": "Great Dane",
+    "그레이트 데인 (개 품종)": "Great Dane",
+    "꼬똥 드 툴레아": "Coton de Tulear",
+    "달마시안": "Dalmatian (dog)",
+    "불독": "Bulldog",
+    "프렌치 불독": "French Bulldog",
+    "복서": "Boxer (dog)",
+    "도베르만": "Dobermann",
+    "허스키": "Siberian Husky",
+    "사모예드": "Samoyed dog",
+    "비글": "Beagle",
+    "뉴펀들랜드": "Newfoundland dog",
+    "세인트 버나드": "St. Bernard (dog)",
+    "미니어처 슈나우저": "Miniature Schnauzer",
+    "슈나우저": "Schnauzer",
+    "코카 스패니얼": "Cocker Spaniel",
+    "폼스키": "Pomsky",
+    "카바푸": "Cavapoo",
+    "골든두들": "Goldendoodle",
+    "래브라두들": "Labradoodle",
+    # Cafes & bakeries
+    "스타벅스": "Starbucks",
+    "컴포즈커피": "Compose Coffee",
+    "메가커피": "Mega Coffee",
+    "메가엠지씨커피": "Mega MGC Coffee",
+    "빽다방": "Paik's Coffee",
+    "투썸": "A Twosome Place",
+    "투썸플레이스": "A Twosome Place",
+    "더벤티": "The Venti",
+    "이디야": "Ediya Coffee",
+    "뚜레쥬르": "Tous Les Jours",
+    "파리바게뜨": "Paris Baguette",
+    "블루보틀": "Blue Bottle Coffee",
+    "폴바셋": "Paul Bassett",
+    "테라로사": "Terarosa Coffee",
+    "성심당": "Sungsimdang",
+    "이성당": "Isungdang",
+    "삼송빵집": "Samsong Bakery",
+    "태극당": "Taegukdang",
+    "노티드": "Knotted (bakery)",
+    "맘모스베이커리": "Mammoth Bakery",
+    "디저트39": "Dessert 39",
+    # Restaurant chains
+    "맘스터치": "Mom's Touch",
+    "버거킹": "Burger King",
+    "맥도날드": "McDonald's",
+    "파파존스": "Papa John's",
+    "도미노피자": "Domino's Pizza",
+    "교촌치킨": "Kyochon",
+    "교촌": "Kyochon",
+    "bbq": "BBQ Chicken (restaurant)",
+    "bhc": "BHC Chicken",
+    "굽네치킨": "Goobne Chicken",
+    "신전떡볶이": "Sinjeon Tteokbokki",
+    "동대문 엽기떡볶이": "Yupdduk",
+    "라화쿵푸": "Lahuagongfu",
+    "탕화쿵푸마라탕": "Tanghuo Kungfu",
+    "마왕족발": "Mawang Jokbal",
+    "가장맛있는족발": "Gajang Matinnneun Jokbal",
+    "처갓집양념치킨": "Cheogajip",
+    "피자스쿨": "Pizza School",
+    "청년다방": "Chungnyun Dabang",
+    "샐러디": "Salady",
+    # Secondhand marketplaces
+    "번개장터": "Bungaejangter",
+    "당근": "Karrot (company)",
+    "당근마켓": "Karrot (company)",
+    "중고나라": "Junggonara",
+    "kream": "Kream",
+    "솔드아웃": "Soldout",
+    "구구스": "Gugus",
+}
+
+# English category context words — always appended to Tier-2/3 searches so a
+# bare name like "말티푸" is searched as "Maltipoo dog" and never pulls a
+# same-named café, ship or song photo.
+_CATEGORY_CONTEXT = {
+    "animals-dogs": "dog",
+    "animals-cats": "cat",
+    "animals-pets": "pet",
+    "places-cafes": "cafe",
+    "products-food-coffee": "coffee",
+    "services-restaurant-brands": "restaurant",
+    "content-music": "singer",
+    "content-film": "film",
+    "content-gaming": "video game",
+    "places-travel": "country",
+    "places-travel-countries": "country",
+    "content-tv-kdramas": "drama",
+    "content-tv": "television series",
+    "products-fashion-shoes": "shoe",
+    "products-health-sleep": "sleep",
+    "software-ecommerce-secondhand": "marketplace",
+    "software-ai-assistants": "AI assistant",
+    "products-electronics-phones": "smartphone",
+    "services-financial-banks": "bank",
+    "products-vehicles-cars": "car",
+}
+# Korean words whose native Wikipedia article is about a different (generic)
+# thing than the entity in our court: "당근" (carrot vs. the Karrot marketplace),
+# "테라로사" (red soil vs. Terarosa Coffee), "모래시계" (hourglass vs. the drama),
+# KREAM (a DJ vs. the resale app). Skip the Korean article for these and go
+# straight to the English title table / Commons — a poster beats a wrong photo.
+_SKIP_NATIVE_KO = {"당근", "당근마켓", "테라로사", "kream", "모래시계"}
+
+# Some categories try a second context word when Commons has no hits for the
+# first one (e.g. "new zealand landscape" is empty → "new zealand city").
+_CONTEXT_CHAIN = {
+    "places-travel": ("landscape", "city", "landmark"),
+    "places-travel-countries": ("landscape", "city", "landmark"),
+}
 
 
 import threading
@@ -134,6 +307,78 @@ def _valid_thumb(url) -> bool:
     return any(host == h or host.endswith("." + h) for h in _ALLOWED_HOSTS)
 
 
+def _has_hangul(text) -> bool:
+    return any("\uac00" <= ch <= "\ud7a3" for ch in str(text or ""))
+
+
+def _context_words(category_key, hint: str = ""):
+    """English context words appended to Tier-2/3 queries ("dog", "coffee" …).
+
+    Always returns at least [""] when nothing is known, and never a Korean hint
+    (so a bare KO name is never searched without category context).
+    """
+    k = str(category_key or "").strip().lower()
+    if k:
+        if k in _CONTEXT_CHAIN:
+            return list(_CONTEXT_CHAIN[k])
+        if k in _CATEGORY_CONTEXT:
+            return [_CATEGORY_CONTEXT[k]]
+        for base in sorted(set(_CONTEXT_CHAIN) | set(_CATEGORY_CONTEXT), key=len, reverse=True):
+            if k.startswith(base + "-"):
+                return list(_CONTEXT_CHAIN.get(base) or [_CATEGORY_CONTEXT.get(base, "")])
+    h = " ".join(str(hint or "").split())[:40]
+    if h and re.search(r"[a-zA-Z]", h):
+        return [h]
+    return [""]
+
+
+def _context_word(category_key, hint: str = "") -> str:
+    """Primary English context word (first of ``_context_words``)."""
+    words = _context_words(category_key, hint)
+    return words[0] if words else ""
+
+
+def _looks_like_non_photo(url, title: str = "") -> bool:
+    """True for a flag, logo, coat of arms, map, SVG/PDF render … — not a real photo."""
+    u = str(url or "").lower()
+    t = str(title or "").lower()
+    if ".svg" in u or ".pdf" in u:
+        return True
+    if _NON_PHOTO_RE.search(u) or _NON_PHOTO_RE.search(t):
+        return True
+    if any(word in u for word in _LOGO_WORDS):
+        return True
+    return False
+
+
+def _commons_photo_ok(title: str, info: dict) -> bool:
+    """Strict Tier-3 filter: real photograph only (no SVG/PDF/logo/flag/map/tiny)."""
+    if not isinstance(info, dict):
+        return False
+    mime = str(info.get("mime") or "").strip().lower()
+    if mime not in COMMONS_OK_MIME:
+        return False
+    url = str(info.get("thumburl") or info.get("url") or "").lower()
+    if not url:
+        return False
+    if any(ext in url for ext in (".svg", ".pdf", ".tif", ".tiff", ".gif", ".webm", ".ogv", ".xcf")):
+        return False
+    try:
+        w = int(info.get("width") or 0)
+        h = int(info.get("height") or 0)
+    except (TypeError, ValueError):
+        return False
+    if w < COMMONS_MIN_WIDTH or h < COMMONS_MIN_HEIGHT:
+        return False
+    ratio = w / h if h else 0
+    if ratio < COMMONS_MIN_RATIO or ratio > COMMONS_MAX_RATIO:
+        return False
+    low = str(title or "").lower() + " " + url
+    if _NON_PHOTO_RE.search(low) or _COMMONS_REJECT_RE.search(low):
+        return False
+    return True
+
+
 # Categories where the thumbnail is usually a person, group, band or animal portrait:
 # cropping a head here is unacceptable, so landscape photos get the mat treatment too.
 PORTRAIT_CATEGORY_HINTS = (
@@ -210,6 +455,7 @@ class MediaResolver:
         self._fetch = fetcher or _urllib_fetch
         self.timeout = timeout
         self._mem: dict = {}
+        self._ll_mem: dict = {}
 
     # -- cache ------------------------------------------------------------ #
     def _key(self, name: str, lang: str) -> str:
@@ -217,6 +463,20 @@ class MediaResolver:
 
     def _path(self, name: str, lang: str) -> Path:
         return self.cache_dir / f"{self._key(name, lang)}.json"
+
+    @staticmethod
+    def _stale_entry(entry: dict) -> bool:
+        """v1 miss (poster-only) or a v1 non-photo (flag/logo) → re-resolve via Tier 2/3."""
+        try:
+            version = int(entry.get("v") or 1)
+        except (TypeError, ValueError):
+            version = 1
+        if version >= CACHE_VERSION:
+            return False
+        if entry.get("status") != "ok":
+            return True
+        res = entry.get("result") if isinstance(entry.get("result"), dict) else {}
+        return _looks_like_non_photo(res.get("url"), res.get("title") or "")
 
     def _load(self, name: str, lang: str):
         key = self._key(name, lang)
@@ -234,12 +494,15 @@ class MediaResolver:
             return None
         if not isinstance(entry, dict):
             return None
+        if self._stale_entry(entry):
+            return None
         self._mem[key] = entry
         return entry
 
     def _save(self, name: str, lang: str, entry: dict):
         key = self._key(name, lang)
         entry = dict(entry)
+        entry["v"] = CACHE_VERSION
         entry["checked_at"] = _now()
         self._mem[key] = entry
         if self.memory_only:
@@ -267,9 +530,7 @@ class MediaResolver:
         return out
 
     # -- network ---------------------------------------------------------- #
-    def _api(self, wiki_lang: str, params: dict):
-        qs = urllib.parse.urlencode(params)
-        url = f"https://{wiki_lang}.wikipedia.org/w/api.php?{qs}"
+    def _get_json(self, url: str):
         status, raw = 0, b""
         for attempt in range(2):
             _pace()
@@ -285,8 +546,21 @@ class MediaResolver:
         except (ValueError, UnicodeDecodeError):
             return None
 
-    def _search_wiki(self, name: str, wiki_lang: str, hint: str = ""):
-        """Return {url,width,height,title,page} or None."""
+    def _api(self, wiki_lang: str, params: dict):
+        qs = urllib.parse.urlencode(params)
+        return self._get_json(f"https://{wiki_lang}.wikipedia.org/w/api.php?{qs}")
+
+    def _commons_api(self, params: dict):
+        qs = urllib.parse.urlencode(params)
+        return self._get_json(f"{COMMONS_API}?{qs}")
+
+    def _search_wiki(self, name: str, wiki_lang: str, hint: str = "", strict: bool = False):
+        """Return {url,width,height,title,page} or None.
+
+        ``strict``: the direct title hit must be about *name* — used on Tier 2
+        where an English title can redirect to a different article (e.g.
+        "Maltipoo" → "List of dog crossbreeds", a Labradoodle photo).
+        """
         # 1) direct title lookup (with redirects)
         data = self._api(
             wiki_lang,
@@ -306,6 +580,13 @@ class MediaResolver:
             pages = ((data.get("query") or {}).get("pages")) or []
             if pages and isinstance(pages[0], dict) and not pages[0].get("missing"):
                 page = pages[0]
+        if page is not None:
+            page_title = str(page.get("title") or name)
+            # a "List of …" round-up page is never about one specific entity
+            if page_title.lower().startswith("list of") and not str(name).lower().startswith("list of"):
+                page = None
+            elif strict and not _relevant(name, page_title):
+                page = None
         if page and page.get("thumbnail") and _valid_thumb((page.get("thumbnail") or {}).get("source")):
             th = page["thumbnail"]
             return {
@@ -353,8 +634,199 @@ class MediaResolver:
             }
         return None
 
-    def lookup(self, name: str, lang: str = "en", hint: str = ""):
-        """Resolve a Wikipedia thumbnail for *name*. Returns dict or None. Never raises."""
+    # -- Tier 2: cross-language Wikipedia --------------------------------- #
+    def _langlinks_en(self, name: str):
+        """English article titles linked from the Korean Wikipedia page for *name*."""
+        key = _norm(name)
+        if key in self._ll_mem:
+            return self._ll_mem[key]
+        data = self._api(
+            "ko",
+            {
+                "action": "query",
+                "format": "json",
+                "formatversion": "2",
+                "redirects": "1",
+                "titles": name,
+                "prop": "langlinks",
+                "lllang": "en",
+            },
+        )
+        out = []
+        if isinstance(data, dict):
+            pages = ((data.get("query") or {}).get("pages")) or []
+            if pages and isinstance(pages[0], dict) and not pages[0].get("missing"):
+                for ll in pages[0].get("langlinks") or []:
+                    if isinstance(ll, dict) and ll.get("lang") == "en" and ll.get("title"):
+                        out.append(str(ll["title"]))
+        self._ll_mem[key] = out
+        return out
+
+    def _en_candidates(self, name: str, en_name=None, with_langlinks: bool = True):
+        """English title candidates for a (usually Korean) entity name, best first."""
+        out, seen = [], set()
+
+        def add(title):
+            t = " ".join(str(title or "").split())[:100]
+            k = _norm(t)
+            if t and k and k not in seen:
+                seen.add(k)
+                out.append(t)
+
+        if en_name:
+            add(en_name)
+        override = _KO_EN_OVERRIDES.get(_norm(name))
+        if override:
+            add(override)
+        if _has_hangul(name):
+            if with_langlinks:
+                for title in self._langlinks_en(name):
+                    add(title)
+        else:
+            add(name)
+        return out
+
+    # -- Tier 3: Wikimedia Commons photo search --------------------------- #
+    def _search_commons(self, subject: str, context: str = "", match_name: str = ""):
+        """Search Commons File namespace for a real photograph. Returns dict or None."""
+        subj = " ".join(str(subject or "").split())[:90]
+        if not subj:
+            return None
+        # Commons CirrusSearch is case-sensitive on the first letter: "Maltipoo" → 0 hits, "maltipoo" → 55
+        query = f"{subj} {context}".strip().lower()
+        pages = []
+        for attempt in range(2):
+            data = self._commons_api(
+                {
+                    "action": "query",
+                    "format": "json",
+                    "formatversion": "2",
+                    "generator": "search",
+                    "gsrnamespace": "6",
+                    "gsrsearch": query,
+                    "gsrlimit": str(_COMMONS_RESULTS),
+                    "prop": "imageinfo",
+                    "iiprop": "url|size|mime",
+                    "iiurlwidth": "640",
+                }
+            )
+            if not isinstance(data, dict):
+                pages = []
+            else:
+                pages = ((data.get("query") or {}).get("pages")) or []
+                if isinstance(pages, dict):
+                    pages = list(pages.values())
+                pages = [p for p in pages if isinstance(p, dict)]
+            if pages:
+                break
+            if attempt == 0:
+                time.sleep(0.7)  # CirrusSearch occasionally answers an empty set under burst load
+        if not pages:
+            return None
+        pages.sort(key=lambda p: p.get("index") or 99)
+        subject_tokens = _tokens(match_name or subj)
+        best = None
+        for p in pages:
+            info = (p.get("imageinfo") or [{}])[0]
+            title = p.get("title") or ""
+            if not _commons_photo_ok(title, info):
+                continue
+            file_title = re.sub(r"^file:", "", title.strip(), flags=re.IGNORECASE)
+            file_title = re.sub(r"\.[a-z0-9]{2,5}$", "", file_title, flags=re.IGNORECASE)
+            title_tokens = _tokens(file_title)
+            if subject_tokens and not any(tok in title_tokens for tok in subject_tokens):
+                continue  # file name never mentions the subject → wrong photo
+            starts = 1 if title_tokens[: len(subject_tokens)] == subject_tokens else 0
+            score = (starts, -int(p.get("index") or 99))
+            if best is None or score > best[0]:
+                best = (score, title, info)
+        if best is None:
+            return None
+        _, title, info = best
+        url = info.get("thumburl") or info.get("url") or ""
+        if not _valid_thumb(url):
+            url = info.get("url") or ""
+        if not _valid_thumb(url):
+            return None
+        try:
+            w = int(info.get("thumbwidth") or info.get("width") or 640)
+            h = int(info.get("thumbheight") or info.get("height") or 480)
+        except (TypeError, ValueError):
+            w, h = 640, 480
+        return {
+            "url": url,
+            "width": w,
+            "height": h,
+            "title": title,
+            "page": info.get("descriptionurl") or "",
+            "credit": "Wikimedia Commons",
+            "source": "commons",
+        }
+
+    # -- 3-tier resolve --------------------------------------------------- #
+    def _resolve(self, name: str, lang: str, hint: str, category_key: str, en_name=None):
+        """Return (found, tier) where found is a raw dict or None. Raises _TransportError."""
+        contexts = _context_words(category_key, hint)
+        context = contexts[0] if contexts else ""
+        native_hint = hint if lang == "en" else ""
+        skip_native = lang == "ko" and _norm(name) in _SKIP_NATIVE_KO
+        fallback = None
+
+        # Tier 1 — native Wikipedia
+        found = None
+        if not skip_native:
+            found = self._search_wiki(name, lang, native_hint)
+            if found is not None:
+                if not _looks_like_non_photo(found.get("url"), found.get("title")):
+                    return found, "wikipedia"
+                fallback = found  # a flag/logo: keep only if nothing better turns up
+
+        # Tier 2 — cross-language Wikipedia
+        if _has_hangul(name):
+            en_titles = self._en_candidates(name, en_name, with_langlinks=not skip_native)
+        else:
+            en_titles = self._en_candidates(name, en_name)
+        cross = []
+        if _has_hangul(name):
+            cross += [("en", t) for t in en_titles]
+            if lang == "en":
+                cross.append(("ko", name))
+        else:
+            if lang == "ko":
+                cross.append(("en", name))  # Korean index entries are often Latin-script
+            if en_name and _norm(en_name) != _norm(name):
+                cross.append(("en", en_name))
+        seen = set()
+        for wiki_lang, title in cross:
+            k = (wiki_lang, _norm(title))
+            if not k[1] or k in seen:
+                continue
+            seen.add(k)
+            got = self._search_wiki(title, wiki_lang, context if wiki_lang == "en" else "", strict=True)
+            if got is None:
+                continue
+            if not _looks_like_non_photo(got.get("url"), got.get("title")):
+                return got, "wikipedia"
+            if fallback is None:
+                fallback = got
+
+        # Tier 3 — Wikimedia Commons photo search (category context always attached)
+        if _has_hangul(name):
+            subjects = en_titles
+        else:
+            subjects = [name] + ([en_name] if en_name and _norm(en_name) != _norm(name) else [])
+        for subj in subjects:
+            for ctx in contexts:
+                got = self._search_commons(subj, ctx, subj)
+                if got is not None:
+                    return got, "commons"
+
+        if fallback is not None:
+            return fallback, "wikipedia"
+        return None, None
+
+    def lookup(self, name: str, lang: str = "en", hint: str = "", category_key: str = "", en_name=None):
+        """Resolve a real photo for *name* (3 tiers). Returns dict or None. Never raises."""
         name = " ".join(str(name or "").split())[:120]
         lang = "ko" if lang == "ko" else "en"
         if not name:
@@ -366,14 +838,7 @@ class MediaResolver:
             return self._decorate(cached["result"]) if (cached or {}).get("status") == "ok" and isinstance(cached.get("result"), dict) else None
 
         try:
-            found = self._search_wiki(name, lang, hint)
-            if found is None and lang == "ko":
-                # Korean index entries are often Latin-script (e.g. "Taylor Swift")
-                found = self._search_wiki(name, "en", hint)
-            if found is None and lang == "en":
-                # Try the Korean article as a second chance only when the name is Hangul
-                if any("\uac00" <= ch <= "\ud7a3" for ch in name):
-                    found = self._search_wiki(name, "ko", hint)
+            found, tier = self._resolve(name, lang, hint, category_key, en_name)
         except _TransportError:
             self._save(name, lang, {"name": name, "lang": lang, "status": "error", "result": None})
             return None
@@ -391,14 +856,14 @@ class MediaResolver:
             "fit": _fit_for(found.get("width"), found.get("height"), found.get("url")),
             "title": found.get("title") or name,
             "page": found.get("page") or "",
-            "credit": "Wikipedia",
-            "source": "wikipedia",
+            "credit": found.get("credit") or "Wikipedia",
+            "source": found.get("source") or (tier or "wikipedia"),
         }
         self._save(name, lang, {"name": name, "lang": lang, "status": "ok", "result": result})
         return result
 
-    def resolve_many(self, names, lang: str = "en", hint: str = "") -> dict:
-        """Resolve several names, hitting Wikipedia in parallel (bounded to 4 workers)."""
+    def resolve_many(self, names, lang: str = "en", hint: str = "", category_key: str = "") -> dict:
+        """Resolve several names, hitting Wikipedia/Commons in parallel (bounded to 2 workers)."""
         uniq = []
         seen = set()
         for n in names:
@@ -406,11 +871,11 @@ class MediaResolver:
             if k and k not in seen:
                 seen.add(k)
                 uniq.append(n)
-        out = {n: self.lookup(n, lang, hint) for n in uniq if self._load(n, lang) is not None}
+        out = {n: self.lookup(n, lang, hint, category_key) for n in uniq if self._load(n, lang) is not None}
         todo = [n for n in uniq if n not in out]
         if todo and self.allow_network:
             with ThreadPoolExecutor(max_workers=2) as pool:
-                futs = {pool.submit(self.lookup, n, lang, hint): n for n in todo}
+                futs = {pool.submit(self.lookup, n, lang, hint, category_key): n for n in todo}
                 for fut, n in futs.items():
                     try:
                         out[n] = fut.result()
@@ -429,7 +894,8 @@ class MediaResolver:
         """
         if not isinstance(entity, dict):
             return None
-        res = self.lookup(entity.get("name") or "", lang, hint=hint)
+        en_name = entity.get("name_en") or entity.get("en_name") or entity.get("english_name")
+        res = self.lookup(entity.get("name") or "", lang, hint=hint, category_key=category_key, en_name=en_name)
         if not res:
             return None
         fit = _fit_for(res.get("width"), res.get("height"), res.get("url"), category_key)

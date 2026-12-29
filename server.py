@@ -349,7 +349,7 @@ class CourtApp:
         cat_name = C.category_name(info, lang)
         hint = cat_name if lang == "en" else ""
         try:
-            self.media.resolve_many([p["name"] for p in bracket.get("players", [])], lang, hint=hint)
+            self.media.resolve_many([p["name"] for p in bracket.get("players", [])], lang, hint=hint, category_key=info["key"])
         except Exception:  # pragma: no cover - images must never block the game
             pass
 
@@ -873,7 +873,7 @@ class CourtApp:
         hint = cat_name if lang == "en" else ""
         res = None
         try:
-            res = self.media.lookup(name, lang, hint=hint)
+            res = self.media.lookup(name, lang, hint=hint, category_key=cat)
         except Exception:  # pragma: no cover
             res = None
         art = "/api/card-art.svg?" + "&".join(

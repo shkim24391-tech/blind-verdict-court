@@ -322,8 +322,9 @@ def _option_html(ent: dict, side: str, lang: str) -> str:
     credit = img.get("credit") or ""
     key = _t(lang, "A" if side == "a" else "B", "가" if side == "a" else "나")
     stamp = _t(lang, "PICK", "선택")
-    # v2.1 framing: contain -> editorial mat frame (100% of the face/group visible);
-    # cover is reserved for wide-enough landscape photos and gets top-biased object-position.
+    # v2.2 image-first framing: contain -> tight editorial mat (100% of the face/group
+    # visible); cover is reserved for wide-enough landscape photos and gets top-biased
+    # object-position. The credit is a tiny caption below the photo, never over the subject.
     if fit == "contain":
         art_cls = "option-art has-mat"
         img_cls = "option-img is-contain"
@@ -335,12 +336,12 @@ def _option_html(ent: dict, side: str, lang: str) -> str:
         f'<button type="button" class="option" data-side="{side}">'
         f'<span class="{art_cls}">'
         f'<img class="{img_cls}" src="{_e(src)}" data-art="{_e(art)}" alt="{_e(ent["name"])}" width="800" height="600" loading="eager" decoding="async">'
-        f"{credit_html}"
+        f'<span class="option-key" aria-hidden="true">{_e(key)}</span>'
         f'<span class="option-stamp" aria-hidden="true">{_e(stamp)}</span>'
         f"</span>"
         f'<span class="option-body">'
-        f'<span class="option-key" aria-hidden="true">{_e(key)}</span>'
         f'<span class="option-name">{_e(ent["name"])}</span>'
+        f"{credit_html}"
         f"</span>"
         f"</button>"
     )

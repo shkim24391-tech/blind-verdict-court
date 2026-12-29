@@ -19,5 +19,6 @@ data/media_cache/
 screenshots/
 screenshots-v2/
 screenshots-v21/
+screenshots-v22/
 artifacts/
 *.log

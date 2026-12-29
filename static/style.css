@@ -424,28 +424,29 @@ button { font-family: inherit; }
 .option:focus-visible { outline: 2px solid var(--stamp); outline-offset: 4px; }
 .option:active { transform: translate(1px, 1px); box-shadow: 2px 2px 0 var(--stamp); }
 
+/* v2.2 image-first: the photo area is a tall, clean stage (not a thick double mat),
+   so the real photo dominates the card on both 390×844 and 1280×800. */
 .option-art {
   position: relative;
   display: block;
   width: 100%;
-  aspect-ratio: 16 / 11;
+  height: clamp(270px, 23vw, 310px);
   background: var(--paper-deep);
   border-bottom: 1.5px solid var(--ink);
   overflow: hidden;
 }
 
-/* v2.1 editorial mat frame: warm archival paper + hairline ink rule, so a
-   contained photo reads as a museum clipping instead of stark white bars. */
+/* tight archival mat for zero-crop contained photos: a flat warm paper field,
+   a single hairline edge, and almost no inset — 100% of the face/group shows. */
 .option-art.has-mat {
-  background-color: #F4EFE4;
-  box-shadow: inset 0 0 0 3px #F8F4EC;
+  background-color: #EFE8DA;
+  box-shadow: none;
 }
 .option-art.has-mat::before {
   content: "";
   position: absolute;
-  inset: 7px;
-  border: 1px solid rgba(23, 22, 20, 0.55);
-  box-shadow: inset 0 0 0 2px #F4EFE4, inset 0 0 0 2.6px rgba(23, 22, 20, 0.22);
+  inset: 0;
+  border: 1px solid rgba(23, 22, 20, 0.28);
   pointer-events: none;
   z-index: 1;
 }
@@ -465,40 +466,40 @@ button { font-family: inherit; }
 .option-img.is-contain {
   object-fit: contain;
   object-position: center center;
-  padding: 7.5%;
+  padding: 3%;
   background: transparent;
 }
 .option:hover .option-img,
-.option:focus-visible .option-img { transform: scale(1.035); }
-.option-art.has-mat .option-credit { background: rgba(246, 242, 234, 0.92); }
+.option:focus-visible .option-img { transform: scale(1.03); }
 
+/* tiny caption under the photo (name block), never stamped on the subject */
 .option-credit {
-  position: absolute;
-  right: 6px;
-  bottom: 6px;
-  padding: 1px 6px;
-  background: rgba(255, 254, 250, 0.9);
-  border: 1px solid var(--rule);
   font-family: var(--mono);
-  font-size: 9px;
+  font-size: 8.5px;
+  line-height: 1.25;
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--muted);
+  opacity: 0.78;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   pointer-events: none;
 }
 
 .option-stamp {
   position: absolute;
-  top: 10px;
-  right: 10px;
+  top: 8px;
+  right: 8px;
   z-index: 2;
-  padding: 2px 9px;
+  padding: 2px 8px;
   border: 2px solid var(--stamp);
   background: rgba(255, 254, 250, 0.94);
   color: var(--stamp);
   font-family: var(--serif);
   font-weight: 900;
-  font-size: 15px;
+  font-size: 13px;
   letter-spacing: 0.12em;
   transform: rotate(-6deg) scale(0.85);
   opacity: 0;
@@ -508,29 +509,35 @@ button { font-family: inherit; }
 .option:hover .option-stamp,
 .option:focus-visible .option-stamp { opacity: 1; transform: rotate(-6deg) scale(1); }
 
+/* light, small side badge (가 / 나) — quiet enough to leave the photo alone */
 .option-key {
   position: absolute;
-  top: 10px;
-  left: 10px;
+  top: 7px;
+  left: 7px;
   z-index: 2;
   display: inline-grid;
   place-items: center;
-  width: 28px;
-  height: 28px;
-  background: var(--receipt);
-  border: 1px solid var(--ink);
+  width: 22px;
+  height: 22px;
+  background: rgba(255, 254, 250, 0.86);
+  border: 1px solid rgba(23, 22, 20, 0.5);
   font-family: var(--serif);
   font-weight: 800;
-  font-size: 14px;
+  font-size: 12px;
   line-height: 1;
+  color: var(--ink);
 }
 .option:hover .option-key,
 .option:focus-visible .option-key { border-color: var(--stamp); color: var(--stamp); }
 
 .option-body {
   display: flex;
-  align-items: center;
-  padding: 12px 14px 14px;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 2px;
+  min-width: 0;
+  padding: 10px 14px 12px;
   background: var(--paper);
   flex: 1;
 }
@@ -538,8 +545,8 @@ button { font-family: inherit; }
 .option-name {
   font-family: var(--serif);
   font-weight: 800;
-  font-size: clamp(19px, 2.1vw, 30px);
-  line-height: 1.18;
+  font-size: clamp(19px, 2.1vw, 29px);
+  line-height: 1.16;
   letter-spacing: -0.01em;
   word-break: keep-all;
   overflow-wrap: anywhere;
@@ -552,6 +559,7 @@ button { font-family: inherit; }
   cursor: default;
 }
 .option.is-chosen .option-body { background: var(--stamp); color: var(--receipt); }
+.option.is-chosen .option-credit { color: var(--receipt); opacity: 0.9; }
 .option.is-chosen .option-key { border-color: var(--receipt); color: var(--receipt); }
 .option.is-chosen .option-stamp {
   opacity: 1;
@@ -1624,31 +1632,36 @@ a.cat-rank-name:hover { color: var(--stamp); }
   .mast-nav { gap: 16px; font-size: 13.5px; }
   .seal { width: 46px; height: 46px; }
 
+  /* v2.2: tighter court padding → wider cards; tall 4/4.3 photo stage so the
+     real photo dominates even on a 390px screen. */
+  .court { padding: 18px 12px 16px; }
   /* two image cards side by side so both options are visible in one viewport */
-  .duel { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
-  /* v2.1: square mat on phones gives portrait faces 45% more height inside the same row */
-  .option-art { aspect-ratio: 1 / 1; }
-  .option-art.has-mat::before { inset: 5px; }
-  .option-img.is-contain { padding: 8%; }
+  .duel { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+  .option-art { height: auto; aspect-ratio: 4 / 4.3; }
+  /* cover photos (balanced landscape products, no portrait category) use a
+     slightly landscape stage so the crop stays minimal */
+  .option-art:not(.has-mat) { aspect-ratio: 4 / 3.4; }
+  .option-art.has-mat::before { inset: 0; }
+  .option-img.is-contain { padding: 2.5%; }
   .duel-vs {
     position: absolute;
     left: 50%;
-    top: 30%;
+    top: 36%;
     transform: translate(-50%, -50%);
-    width: 30px;
-    height: 30px;
-    font-size: 12px;
+    width: 28px;
+    height: 28px;
+    font-size: 11px;
     z-index: 3;
     box-shadow: 0 0 0 3px var(--receipt);
   }
   .option { box-shadow: 4px 4px 0 var(--ink); }
   .option:hover,
   .option:focus-visible { transform: none; box-shadow: 4px 4px 0 var(--stamp); }
-  .option-body { padding: 10px 10px 12px; }
-  .option-name { font-size: 19px; }
-  .option-key { width: 24px; height: 24px; font-size: 12.5px; top: 7px; left: 7px; }
-  .option-stamp { top: 7px; right: 7px; font-size: 12px; padding: 1px 6px; }
-  .option-credit { font-size: 8px; right: 4px; bottom: 4px; }
+  .option-body { padding: 8px 9px 9px; gap: 1px; }
+  .option-name { font-size: 18px; }
+  .option-key { width: 19px; height: 19px; font-size: 10.5px; top: 5px; left: 5px; }
+  .option-stamp { top: 5px; right: 5px; font-size: 11.5px; padding: 1px 5px; }
+  .option-credit { font-size: 7.5px; letter-spacing: 0.05em; }
   .stage-stamp { font-size: 16px; padding: 3px 9px; }
 
   .rk-row { grid-template-columns: 26px minmax(0, 1fr) auto 34px 20px; gap: 6px; padding: 10px 2px; }

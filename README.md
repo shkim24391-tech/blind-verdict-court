@@ -1,4 +1,4 @@
-# 🧾 블라인드 결정장애 재판소 (Blind Verdict Court) — v2.1 (제로 크롭 초상화 + AI 배심원단)
+# 🧾 블라인드 결정장애 재판소 (Blind Verdict Court) — v2.2 (실사진 3단 검색 + 이미지 위주 카드)
 
 > **GenRank.com 개발 트랙 공모전 2027 출품작** — 둘 중 끌리는 쪽만 고르면, GenRank.com의 실제 AI 종합 순위표와 내 취향이 얼마나 맞는지 **감열지 판결 영수증**으로 판정해 주는 블라인드 1:1 재판소.
 
@@ -7,6 +7,27 @@
 - **한 줄 소개**: 카테고리를 고르고 순위를 모른 채 4~6번 “가 vs 나”를 고르면, 내 1위 브랜드의 실제 GenRank.com 순위·점수·전주 대비 변화와 **AI 순응도 %**, 라운드별 반란 내역이 영수증으로 나옵니다.
 - **핵심 데이터**: GenRank.com API v2 한국어 인덱스(`language=ko`, 측정 주 `2026-12-27` 주, 방법론 `v7.3`)의 실제 순위 응답. 화면의 모든 순위·점수·변동은 API 응답에서만 나오며 코드에 박아 둔 값이 없습니다.
 - **출처**: 화면 곳곳과 영수증에 **`출처: GenRank.com`** + 측정 주 + 방법론 버전을 표기하고, 데이터가 나온 곳마다 `https://www.genrank.com/ko-kr/c/{key}`, `https://www.genrank.com/ko-kr/e/{slug}`, `https://www.genrank.com/ko-kr/q/{slug}` 링크를 답니다.
+
+---
+
+## v2.2 (2026-12-29) — 실사진 3단 검색 + 이미지 위주 듀얼 카드
+
+사용자 피드백: *"난 둘다 이미지위주로 나오면 좋겠어"* (강아지 재판 `#508224`에서 `말티푸`가 글자 포스터로, `래브라도 리트리버`만 실사진으로 나온 스크린샷)
+
+1. **실사진 3단 해석 (`media.py`, 캐시 `CACHE_VERSION = 2`)**
+   - **1단 — 모국어 Wikipedia** (`ko`/`en`) `pageimages` 직접 조회 → 검색 폴백(기존 빠른 경로 유지, `fit` 제로 크롭 규칙 그대로).
+   - **2단 — 교차 언어 Wikipedia**: 한국어 항목이 없거나 사진이 없으면 ① 엔티티의 영문 이름(`name_en`) ② 압축 KO→EN 표(`_KO_EN_OVERRIDES`: `말티푸→Maltipoo`, `비숑 프리제→Bichon Frise`, `치와와→Chihuahua (dog breed)` …) ③ `ko.wikipedia` `langlinks` 로 영문 제목을 얻어 영문 `pageimages` 조회. `strict` 관련성 검사를 켜서 `Maltipoo → List of dog crossbreeds(라브라두들 사진)` 같은 오탐을 막습니다.
+   - **3단 — Wikimedia Commons 사진 검색**: `commons.wikimedia.org/w/api.php?generator=search&gsrnamespace=6&gsrsearch=<subject> <context>` (`iiurlwidth=640`). 엄격 필터: `image/jpeg|png|webp` 만, SVG/PDF/GIF 불가, 로고·아이콘·지도·국기·문서(manuscript/poster/banknote…) 불가, 너비 ≥ 300px · 높이 ≥ 200px, 가로세로비 0.55~2.6, **파일 이름에 검색 대상이 들어간 것만**, 제목이 대상으로 시작하는 결과 우선.
+   - **카테고리 문맥 강제**: `_CATEGORY_CONTEXT`(dog · coffee · cafe · restaurant · singer · drama …)와 `_CONTEXT_CHAIN`(여행지는 `landscape → city → landmark`)로 2·3단 질의에 항상 문맥을 붙입니다. 한국어 힌트는 영문 질의에 쓰지 않습니다.
+   - **일반명사 오탐 방지**: `당근`(당근 채소 vs Karrot 앱) · `테라로사`(적토 vs 커피) · `모래시계` · `KREAM` 은 한국어 문서를 건너뜁니다(`_SKIP_NATIVE_KO`).
+   - **국기·로고 대체**: 1단이 국기/로고(SVG 렌더)면 더 나은 실사진을 2·3단에서 찾고, 없을 때만 폴백으로 유지합니다. v1 캐시의 포스터 전용 실패와 국기/로고 항목은 읽을 때 자동으로 다시 해석합니다.
+   - 허용 호스트는 여전히 `upload.wikimedia.org` / `thumb.wikimedia.org` HTTPS 뿐이며, 요청은 초당 ~3회 페이싱. 출처 표기는 카드에 얹지 않고 사진 아래 작은 캡션(`WIKIPEDIA` / `WIKIMEDIA COMMONS`)으로만 둡니다.
+2. **이미지 위주 듀얼 카드 (`static/style.css` + `templates.py` + `static/app.js`)**
+   - 데스크톱 사진 영역 `height: clamp(270px, 23vw, 310px)`, 모바일은 `aspect-ratio: 4 / 4.3`(cover 카드는 `4 / 3.4`)로 키우고 법정 좌우 여백을 줄여 두 카드를 넓혔습니다.
+   - 이중 매트 프레임 제거(가장자리 헤어라인 1개 + `contain` 여백 3% / 모바일 2.5%).
+   - `가 / 나` 배지는 22px(모바일 19px)로 축소·반투명, `WIKIPEDIA`/`WIKIMEDIA COMMONS` 캡션은 사진이 아닌 이름 아래 `option-body` 로 이동, 이름 영역도 더 촘촘하게 줄였습니다.
+   - 포스터 폴백(`onerror`) 시 JS 가 `option-credit` 캡션도 함께 지웁니다.
+3. **검증**: `tests/test_v22.py` 24개 포함 총 **149개 단위 테스트**, `scripts/prewarm_media_v22.py`(실사진 일괄 해석 + 전/후 히트율 → `screenshots-v22/before_after.json`), `scripts/e2e_v22.py` 실서버 Playwright E2E → `screenshots-v22/v22-01..04.png` + `report.json` (55/55).
 
 ---
 
@@ -203,14 +224,16 @@ genrank-blind-court/
 ├── court.py             # 시드 대진표 생성, 픽 재생, 채점, 판정 문구, 공유 링크
 ├── genrank_client.py    # GenRank API v2 클라이언트 (언어별 캐시·ETag·주간 갱신·한도·fixture·clone_with_language)
 ├── i18n.py              # 언어 선택(쿼리>쿠키>Accept-Language>en), 사이트 상수, 영수증 라벨(EN/KO)
-├── media.py             # Wikipedia 썸네일 해석기(디스크 캐시) + 편집 SVG 포스터 생성기
+├── media.py             # 실사진 3단 해석기(모국어 위키 → 교차언어 위키 → Commons) + 편집 SVG 포스터 생성기
 ├── og.py                # /og.png (Pillow) · /og.svg 동적 OG 카드
 ├── static/style.css     # 신문+감열지 디자인 시스템
 ├── static/app.js        # 재판 플레이, Canvas 영수증 PNG, 검색, localStorage 기록
 ├── scripts/e2e_check.py # (v1) 실서버 + Playwright E2E 점검
 ├── scripts/e2e_v2.py    # (v2) EN/KO + 이미지 카드 실서버 E2E → screenshots-v2/
 ├── scripts/e2e_v21.py   # (v2.1) 제로 크롭 프레이밍 + AI 배심원단 실서버 E2E → screenshots-v21/
-├── tests/               # test_court.py · test_server.py · test_v2.py · fixtures/(샘플 2개 + en/ 영어 픽스처)
+├── scripts/prewarm_media_v22.py # (v2.2) 실사진 3단 해석 일괄 예열 + 전/후 히트율 → screenshots-v22/before_after.json
+├── scripts/e2e_v22.py   # (v2.2) 실사진 3단 검색 + 이미지 위주 카드 실서버 E2E → screenshots-v22/
+├── tests/               # test_court.py · test_server.py · test_v2.py · test_v21.py · test_v22.py · fixtures/(샘플 2개 + en/ 영어 픽스처)
 ├── data/                # (git-ignored) 로컬 샘플 categories.json, rankings/*.json, cache/
 ├── .env.example
 └── .gitignore           # .env, *.pyc, __pycache__/, data/cache/, data/categories.json, data/rankings/

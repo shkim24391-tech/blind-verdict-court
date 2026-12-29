@@ -127,7 +127,8 @@
           img.classList.remove('is-portrait-safe');
           var artBox = img.closest ? img.closest('.option-art') : null;
           if (artBox) artBox.classList.add('has-mat');
-          var credit = artBox ? $('.option-credit', artBox) : null;
+          var host = (img.closest ? img.closest('.option') : null) || (artBox ? artBox.parentNode : null);
+          var credit = host ? $('.option-credit', host) : null;
           if (credit) credit.remove();
         }
       });
@@ -162,12 +163,11 @@
     im.decoding = 'async';
     artBox.appendChild(im);
 
-    if (credit) {
-      var cr = document.createElement('span');
-      cr.className = 'option-credit';
-      cr.textContent = credit;
-      artBox.appendChild(cr);
-    }
+    var k = document.createElement('span');
+    k.className = 'option-key';
+    k.setAttribute('aria-hidden', 'true');
+    k.textContent = key;
+    artBox.appendChild(k);
     var st = document.createElement('span');
     st.className = 'option-stamp';
     st.setAttribute('aria-hidden', 'true');
@@ -176,15 +176,16 @@
 
     var bodyEl = document.createElement('span');
     bodyEl.className = 'option-body';
-    var k = document.createElement('span');
-    k.className = 'option-key';
-    k.setAttribute('aria-hidden', 'true');
-    k.textContent = key;
     var nm = document.createElement('span');
     nm.className = 'option-name';
     nm.textContent = ent.name || '';
-    bodyEl.appendChild(k);
     bodyEl.appendChild(nm);
+    if (credit) {
+      var cr = document.createElement('span');
+      cr.className = 'option-credit';
+      cr.textContent = credit;
+      bodyEl.appendChild(cr);
+    }
 
     btn.appendChild(artBox);
     btn.appendChild(bodyEl);

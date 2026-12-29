@@ -125,6 +125,8 @@ class AppHarness(unittest.TestCase):
     def req(self, path, method="GET", data=None, headers=None):
         body = None
         h = dict(headers or {})
+        # KO harness: behave like a Korean browser unless a test overrides it.
+        h.setdefault("Accept-Language", "ko-KR,ko;q=0.9")
         if data is not None:
             if isinstance(data, (dict, list)):
                 body = json.dumps(data, ensure_ascii=False).encode("utf-8")
@@ -629,7 +631,10 @@ class ErrorHandlingTests(unittest.TestCase):
 
     def _call(self, url, method="GET", data=None):
         body = json.dumps(data).encode("utf-8") if isinstance(data, dict) else data
-        r = urllib.request.Request(url, data=body, method=method, headers={"Content-Type": "application/json"} if body else {})
+        hdrs = {"Accept-Language": "ko-KR,ko;q=0.9"}
+        if body:
+            hdrs["Content-Type"] = "application/json"
+        r = urllib.request.Request(url, data=body, method=method, headers=hdrs)
         try:
             with urllib.request.urlopen(r, timeout=20) as resp:
                 return resp.status, {k.lower(): v for k, v in resp.headers.items()}, resp.read()
@@ -848,8 +853,13 @@ class FixtureModeTests(unittest.TestCase):
         cls.httpd.server_close()
         cls.tmp.cleanup()
 
-    def _get(self, path, data=None):
-        r = urllib.request.Request(self.base + path, data=json.dumps(data).encode() if data else None, headers={"Content-Type": "application/json"} if data else {})
+    def _get(self, path, data=None, lang="ko"):
+        hdrs = {"Accept-Language": "ko-KR,ko;q=0.9"}
+        if data:
+            hdrs["Content-Type"] = "application/json"
+        if lang:
+            hdrs["Accept-Language"] = "en-US,en;q=0.9" if lang == "en" else "ko-KR,ko;q=0.9"
+        r = urllib.request.Request(self.base + path, data=json.dumps(data).encode() if data else None, headers=hdrs)
         try:
             with urllib.request.urlopen(r, timeout=20) as resp:
                 return resp.status, resp.read()

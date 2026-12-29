@@ -114,7 +114,7 @@ class BracketTests(unittest.TestCase):
         blob = json.dumps(pub, ensure_ascii=False)
         for forbidden in ('"rank"', '"score"', '"previous_rank"', '"players"'):
             self.assertNotIn(forbidden, blob)
-        allowed = {"id", "slug", "name", "entity_path", "genrank_url"}
+        allowed = {"id", "slug", "name", "entity_path", "genrank_url", "img"}
         for m in pub["matchups"]:
             ents = [m["a"], m["b"]] if "a" in m else [m["challenger"]]
             for e in ents:
@@ -122,6 +122,14 @@ class BracketTests(unittest.TestCase):
                 self.assertEqual(e["genrank_url"], C.genrank_entity_url(e["slug"]))
                 self.assertTrue(e["genrank_url"].startswith("https://www.genrank.com/ko-kr/e/"))
                 self.assertEqual(e["entity_path"], C.local_entity_path(e["slug"]))
+                # image payload is blind-safe: only neutral visual fields, no rank/score keys
+                img = e["img"]
+                self.assertEqual(set(img.keys()), {"src", "art", "fit", "credit", "w", "h"})
+                self.assertEqual(img["fit"], "contain")
+                self.assertTrue(img["src"].startswith("/api/card-art.svg?"))
+                self.assertTrue(img["art"].startswith("/api/card-art.svg?"))
+                self.assertNotIn("rank", img["src"].lower())
+                self.assertNotIn("score", img["src"].lower())
         self.assertEqual(pub["attribution"], "출처: GenRank.com")
         self.assertEqual(pub["category"]["genrank_url"], "https://www.genrank.com/ko-kr/c/places-cafes")
 

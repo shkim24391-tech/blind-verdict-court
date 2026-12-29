@@ -170,8 +170,9 @@ def build_copy(params: dict) -> dict:
 
     footer = f"{week_txt}" + (f" · {method_txt}" if method_txt else "") + (f" · genrank.com/ko-kr/c/{k}" if k else " · genrank.com")
     stamp_color = "forest" if (t == "receipt" and vt in ("알고리즘과 한몸", "알고리즘 우등생")) else "stamp"
-    return {
+    out = {
         "t": t,
+        "lang": "ko",
         "title": title,
         "sub": sub,
         "footer": footer,
@@ -179,7 +180,122 @@ def build_copy(params: dict) -> dict:
         "stamp_color": stamp_color,
         "kicker": "BLIND VERDICT COURT",
         "attribution": "출처: GenRank.com",
+        "doc_label": "판결 영수증",
+        "stamp_done": "재 판 완 료",
+        "index_note": "GenRank.com API v2 · 한국어 인덱스(language=ko) · AI 순위는 참고 지표입니다",
     }
+    if str(params.get("lang") or "").lower().startswith("en"):
+        out = _english_copy(out, t=t, c=c, cn=cn, k=k, n=n, r=r, pct=pct, vt=vt, w=w, m=m)
+    return out
+
+
+def _english_copy(out: dict, *, t, c, cn, k, n, r, pct, vt, w, m) -> dict:
+    """Swap the Korean OG copy for natural English when the page language is en."""
+    week_txt = f"Edition week {w}" if w else "Edition week: checking"
+    method_txt = f"v{m}" if m else "-"
+    en_stamp = {
+        "알고리즘과 한몸": "AI Twin",
+        "알고리즘 우등생": "Teacher's Pet",
+        "균형 감각자": "Balanced Instinct",
+        "묘한 반골": "Subtle Rebel",
+        "AI가 모르는 고수": "Hidden Master",
+        "역대급 반란군": "Plot Twist",
+    }.get(vt, vt)
+    if t == "category":
+        title = [c or "Blind trial", "Blind trial"]
+        sub = ["A blind bracket built from the top 20 brands.", "Pick blind and the receipt reveals the ranks."]
+        receipt = {
+            "top": "BLIND BRACKET",
+            "label": "TODAY'S COURT",
+            "name": c or "Today's trial",
+            "rank_txt": "Pick one of the two",
+            "stamp": "RANKS HIDDEN",
+            "stamp_sub": "A vs B",
+            "rows": [("CATEGORY", c or "-"), ("EDITION", week_txt), ("METHODOLOGY", method_txt)],
+        }
+    elif t == "entity":
+        rank_txt = f"GenRank {n} #{r}" if (n and r) else (f"GenRank #{r}" if r else "GenRank.com brand rank")
+        title = [c or "Brand", rank_txt]
+        sub = ["Rank by category · 4-week trend · brands mentioned alongside.", "Read live from the GenRank.com English index."]
+        receipt = {
+            "top": "GENRANK.COM BRAND",
+            "label": "ENGLISH INDEX RANK",
+            "name": c or "Brand",
+            "rank_txt": rank_txt,
+            "stamp": "RANK SHOWN",
+            "stamp_sub": f"Methodology v{m}" if m else "GenRank.com",
+            "rows": [("TYPE", "Brand rank"), ("EDITION", week_txt), ("METHODOLOGY", method_txt)],
+        }
+    elif t == "question":
+        title = [c or "GenRank.com question", "Asked to 6 AI services"]
+        sub = ["Brands the AI services named in answer to this question."]
+        receipt = {
+            "top": "GENRANK.COM QUESTION",
+            "label": "QUESTION",
+            "name": c or "Question",
+            "rank_txt": "Answers from 6 AI services",
+            "stamp": "QUESTION RANK",
+            "stamp_sub": "GenRank.com",
+            "rows": [("EDITION", week_txt), ("METHODOLOGY", method_txt)],
+        }
+    elif t == "vs":
+        title = [c or "Blind trial", "Same-bracket challenge"]
+        sub = ["Same rivals, same order as your friend.", "When you finish, your #1s are compared by GenRank rank."]
+        receipt = {
+            "top": "CHALLENGE",
+            "label": "SAME-BRACKET CHALLENGE",
+            "name": c or "Today's trial",
+            "rank_txt": "Same rivals · same order",
+            "stamp": "CHALLENGE",
+            "stamp_sub": "A vs B",
+            "rows": [("CATEGORY", c or "-"), ("EDITION", week_txt), ("METHODOLOGY", method_txt)],
+        }
+    elif t == "receipt":
+        title = ["Verdict receipt", f"My #1 {c}" if c else "My #1"]
+        bits = []
+        if r:
+            bits.append(f"GenRank #{r}")
+        if pct is not None:
+            bits.append(f"AI compliance {pct}%")
+        if en_stamp:
+            bits.append(en_stamp)
+        sub = [" · ".join(bits) if bits else "Blind picks vs real GenRank.com ranks"]
+        receipt = {
+            "top": cn or "VERDICT RECEIPT",
+            "label": "YOUR BLIND #1",
+            "name": c or "-",
+            "rank_txt": f"GenRank #{r}" if r else "-",
+            "stamp": en_stamp or "FINAL",
+            "stamp_sub": f"AI compliance {pct}%" if pct is not None else "FINAL",
+            "rows": [("CATEGORY", cn or "-"), ("EDITION", week_txt), ("METHODOLOGY", method_txt)],
+        }
+    else:
+        title = ["Blind Verdict Court"]
+        sub = ["Pick whichever side pulls you in and the", "AI leaderboard of 6 services lands on a receipt."]
+        receipt = {
+            "top": "TODAY'S COURT",
+            "label": "BLIND TRIAL",
+            "name": c or "Blind Verdict Court",
+            "rank_txt": "A vs B · ranks hidden",
+            "stamp": "FINAL",
+            "stamp_sub": "Source: GenRank.com",
+            "rows": [("EDITION", week_txt), ("METHODOLOGY", method_txt), ("SOURCE", "GenRank.com")],
+        }
+    footer = week_txt + (f" · Methodology v{m}" if m else "") + (f" · genrank.com/en-us/c/{k}" if k else " · genrank.com")
+    out.update(
+        {
+            "lang": "en",
+            "title": title,
+            "sub": sub,
+            "footer": footer,
+            "receipt": receipt,
+            "attribution": "Source: GenRank.com",
+            "doc_label": "VERDICT RECEIPT",
+            "stamp_done": "F I N A L",
+            "index_note": "GenRank.com API v2 · English index (language=en) · AI ranks are a reference indicator",
+        }
+    )
+    return out
 
 
 # --------------------------------------------------------------------------- #
@@ -270,7 +386,7 @@ def _dashed(draw, x0, x1, y, color, width=2, dash=8, gap=6):
         x += dash + gap
 
 
-def _stamp_layer(text, sub, color_hex):
+def _stamp_layer(text, sub, color_hex, done_label="재 판 완 료"):
     """Returns a rotated RGBA image of the rubber stamp."""
     from PIL import Image, ImageDraw
 
@@ -283,7 +399,7 @@ def _stamp_layer(text, sub, color_hex):
     x0, y0 = (520 - bw) / 2, (190 - bh) / 2
     td.rectangle([x0, y0, x0 + bw, y0 + bh], outline=color_hex, width=4)
     td.rectangle([x0 + 7, y0 + 7, x0 + bw - 7, y0 + bh - 7], outline=color_hex, width=2)
-    td.text((260, y0 + 30), "재 판 완 료", font=_font("mono", 12), fill=color_hex, anchor="mm")
+    td.text((260, y0 + 30), done_label, font=_font("mono", 12), fill=color_hex, anchor="mm")
     td.text((260, y0 + 58), text, font=tf, fill=color_hex, anchor="mm")
     td.text((260, y0 + 88), sub, font=sf, fill=color_hex, anchor="mm")
     return tmp.rotate(-4, resample=Image.BICUBIC, expand=True)
@@ -309,7 +425,7 @@ def render_png(data: dict) -> bytes | None:
 
         # kicker
         d.text((172, 84), data["kicker"], font=_font("mono", 18), fill=STAMP)
-        d.text((172, 112), "출처: GenRank.com", font=_font("mono", 18), fill=MUTED)
+        d.text((172, 112), data.get("attribution") or "출처: GenRank.com", font=_font("mono", 18), fill=MUTED)
 
         # title (serif, up to 2 lines)
         y = 190
@@ -327,7 +443,7 @@ def render_png(data: dict) -> bytes | None:
 
         # footer
         d.text((68, 556), data["footer"], font=_font("mono", 17), fill=MUTED)
-        d.text((68, 584), "GenRank.com API v2 · 한국어 인덱스(language=ko) · AI 순위는 참고 지표입니다", font=_font("sans", 15), fill=MUTED)
+        d.text((68, 584), data.get("index_note") or "GenRank.com API v2 · 한국어 인덱스(language=ko) · AI 순위는 참고 지표입니다", font=_font("sans", 15), fill=MUTED)
 
         # ---- receipt card (right)
         rx0, rx1 = 742, 1134
@@ -341,7 +457,7 @@ def render_png(data: dict) -> bytes | None:
 
         cxr = (rx0 + rx1) / 2
         rec = data["receipt"]
-        d.text((cxr, ry0 + 34), "판결 영수증", font=_font("serif", 30), fill=INK, anchor="mm", stroke_width=1, stroke_fill=INK)
+        d.text((cxr, ry0 + 34), data.get("doc_label") or "판결 영수증", font=_font("serif", 30), fill=INK, anchor="mm", stroke_width=1, stroke_fill=INK)
         d.text((cxr, ry0 + 62), rec.get("top") or "GenRank.com", font=_font("mono", 14), fill=MUTED, anchor="mm")
         _dashed(d, rx0 + 24, rx1 - 24, ry0 + 82, "#A39C8D")
 
@@ -352,7 +468,7 @@ def render_png(data: dict) -> bytes | None:
         d.text((cxr, rank_y), rec["rank_txt"], font=_font("mono", 19), fill=INK, anchor="mm")
 
         # stamp (placed below the rank line so the two never overlap)
-        layer = _stamp_layer(rec["stamp"], rec["stamp_sub"], FOREST if data["stamp_color"] == "forest" else STAMP)
+        layer = _stamp_layer(rec["stamp"], rec["stamp_sub"], FOREST if data["stamp_color"] == "forest" else STAMP, data.get("stamp_done") or "재 판 완 료")
         stamp_cy = rank_y + 22 + 56
         sx = int(cxr - layer.width / 2)
         sy = int(stamp_cy - layer.height / 2)
@@ -368,7 +484,7 @@ def render_png(data: dict) -> bytes | None:
             row_y += 27
 
         _dashed(d, rx0 + 24, rx1 - 24, ry1 - 58, "#A39C8D")
-        d.text((cxr, ry1 - 34), "출처: GenRank.com", font=_font("serif", 19), fill=INK, anchor="mm", stroke_width=1, stroke_fill=INK)
+        d.text((cxr, ry1 - 34), data.get("attribution") or "출처: GenRank.com", font=_font("serif", 19), fill=INK, anchor="mm", stroke_width=1, stroke_fill=INK)
         d.text((cxr, ry1 - 10), "blind-verdict-court", font=_font("mono", 13), fill=MUTED, anchor="mm")
 
         buf = io.BytesIO()
@@ -429,14 +545,14 @@ def render_svg(data: dict) -> str:
 <rect x="73" y="71" width="70" height="70" rx="5" fill="none" stroke="{RECEIPT}" stroke-width="2"/>
 <text x="108" y="108" text-anchor="middle" font-family="{_SERIF_STACK}" font-weight="700" font-size="44" fill="{RECEIPT}">判</text>
 <text x="172" y="98" font-family="{_MONO_STACK}" font-size="18" fill="{STAMP}">{_esc(data['kicker'])}</text>
-<text x="172" y="126" font-family="{_MONO_STACK}" font-size="18" fill="{MUTED}">출처: GenRank.com</text>
+<text x="172" y="126" font-family="{_MONO_STACK}" font-size="18" fill="{MUTED}">{_esc(data.get("attribution") or "출처: GenRank.com")}</text>
 {''.join(title_svg)}
 {''.join(sub_svg)}
 <text x="68" y="562" font-family="{_MONO_STACK}" font-size="17" fill="{MUTED}">{_esc(data['footer'])}</text>
-<text x="68" y="588" font-family="{_SANS_STACK}" font-size="15" fill="{MUTED}">GenRank.com API v2 · 한국어 인덱스(language=ko) · AI 순위는 참고 지표입니다</text>
+<text x="68" y="588" font-family="{_SANS_STACK}" font-size="15" fill="{MUTED}">{_esc(data.get("index_note") or "GenRank.com API v2 · 한국어 인덱스(language=ko) · AI 순위는 참고 지표입니다")}</text>
 <rect x="742" y="58" width="392" height="489" fill="{RECEIPT}" stroke="{RULE}" stroke-width="2"/>
 {teeth}
-<text x="938" y="98" text-anchor="middle" font-family="{_SERIF_STACK}" font-weight="800" font-size="30" fill="{INK}">판결 영수증</text>
+<text x="938" y="98" text-anchor="middle" font-family="{_SERIF_STACK}" font-weight="800" font-size="30" fill="{INK}">{_esc(data.get("doc_label") or "판결 영수증")}</text>
 <text x="938" y="124" text-anchor="middle" font-family="{_MONO_STACK}" font-size="14" fill="{MUTED}">{_esc(rec.get('top') or 'GenRank.com')}</text>
 <line x1="766" y1="140" x2="1110" y2="140" stroke="#A39C8D" stroke-width="2" stroke-dasharray="8 6"/>
 <text x="938" y="166" text-anchor="middle" font-family="{_MONO_STACK}" font-size="15" fill="{MUTED}">{_esc(rec['label'])}</text>
@@ -445,12 +561,12 @@ def render_svg(data: dict) -> str:
 <g transform="rotate(-4 938 340)">
 <rect x="768" y="292" width="340" height="96" fill="none" stroke="{stamp_col}" stroke-width="4"/>
 <rect x="776" y="300" width="324" height="80" fill="none" stroke="{stamp_col}" stroke-width="2"/>
-<text x="938" y="322" text-anchor="middle" font-family="{_MONO_STACK}" font-size="12" fill="{stamp_col}">재 판 완 료</text>
+<text x="938" y="322" text-anchor="middle" font-family="{_MONO_STACK}" font-size="12" fill="{stamp_col}">{_esc(data.get("stamp_done") or "재 판 완 료")}</text>
 <text x="938" y="355" text-anchor="middle" font-family="{_SERIF_STACK}" font-weight="800" font-size="30" fill="{stamp_col}">{_esc(rec['stamp'])}</text>
 <text x="938" y="376" text-anchor="middle" font-family="{_MONO_STACK}" font-size="14" fill="{stamp_col}">{_esc(rec['stamp_sub'])}</text>
 </g>
 {''.join(rows_svg)}
 <line x1="766" y1="490" x2="1110" y2="490" stroke="#A39C8D" stroke-width="2" stroke-dasharray="8 6"/>
-<text x="938" y="520" text-anchor="middle" font-family="{_SERIF_STACK}" font-weight="800" font-size="19" fill="{INK}">출처: GenRank.com</text>
+<text x="938" y="520" text-anchor="middle" font-family="{_SERIF_STACK}" font-weight="800" font-size="19" fill="{INK}">{_esc(data.get("attribution") or "출처: GenRank.com")}</text>
 <text x="938" y="542" text-anchor="middle" font-family="{_MONO_STACK}" font-size="13" fill="{MUTED}">blind-verdict-court</text>
 </svg>"""

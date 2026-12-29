@@ -34,9 +34,17 @@ import urllib.request
 from pathlib import Path
 
 BASE_URL = "https://www.genrank.com/api/v2"
-USER_AGENT = "blind-verdict-court/1.0 (GenRank.com API v2 client)"
+USER_AGENT = "blind-verdict-court/2.0 (GenRank.com API v2 client)"
 DEFAULT_LANGUAGE = "ko"
 DEFAULT_TIMEOUT = 15
+# How many weekly runs to ask for per language. The English national run is
+# published less often than the Korean one, so look further back (the latest
+# *completed* week is picked from the list either way).
+RUNS_WEEKS = {"ko": 2, "en": 12}
+
+
+def _msg(lang: str, en: str, ko: str) -> str:
+    return en if lang == "en" else ko
 
 _SAFE_CATEGORY_KEY = re.compile(r"^[a-z0-9][a-z0-9-]{0,80}$")
 _SAFE_SLUG = re.compile(r"^[^\x00-\x1f/?&#%]{1,120}$")
@@ -147,7 +155,7 @@ class GenRankClient:
             api_key = os.environ.get("GENRANK_API_KEY", "") or ""
         api_key = str(api_key).strip()
         self._key = api_key
-        self.language = language
+        self.language = "en" if str(language).lower().startswith("en") else "ko"
         self.base_url = base_url.rstrip("/")
         self.revalidate_seconds = revalidate_seconds
         self.runs_ttl_seconds = runs_ttl_seconds
@@ -162,6 +170,7 @@ class GenRankClient:
 
         # live == True whenever a key exists (either the real HTTP transport or an injected fake one)
         self.live = bool(self._key)
+        self._transport_explicit = transport is not None
         self._transport = transport or (UrllibTransport() if self._key else None)
         self._lock = threading.RLock()
         self._hour = []  # request timestamps within the last 60s
@@ -176,6 +185,36 @@ class GenRankClient:
     # -- tiny helpers ------------------------------------------------------ #
     def __repr__(self):  # never reveal the key
         return f"<GenRankClient mode={'live' if self.live else 'fixture'} lang={self.language}>"
+
+    def _m(self, en: str, ko: str) -> str:
+        """Pick an error message in this client's language."""
+        return _msg(self.language, en, ko)
+
+    @property
+    def transport_is_default(self) -> bool:
+        """True when the client would talk to the real network (no test transport injected)."""
+        return (not self._transport_explicit) and isinstance(self._transport, UrllibTransport)
+
+    def clone_with_language(self, language: str) -> "GenRankClient":
+        """A sibling client for another language sharing the same cache dir / transport / key."""
+        other = GenRankClient(
+            api_key=self._key,
+            cache_dir=self.cache_dir,
+            fixture_dir=self.fixture_dir,
+            base_url=self.base_url,
+            transport=self._transport,
+            language=language,
+            revalidate_seconds=self.revalidate_seconds,
+            runs_ttl_seconds=self.runs_ttl_seconds,
+            slow_ttl_seconds=self.slow_ttl_seconds,
+            max_wait_seconds=self.max_wait_seconds,
+            timeout=self.timeout,
+        )
+        other._transport_explicit = self._transport_explicit
+        return other
+
+    def _runs_weeks(self) -> int:
+        return RUNS_WEEKS.get(self.language, 2)
 
     @property
     def mode(self):
@@ -231,7 +270,7 @@ class GenRankClient:
         p = self.fixture_dir / "categories.json"
         if not p.exists():
             raise GenRankUnavailable(
-                "예시 데이터가 없습니다. GENRANK_API_KEY를 설정하면 GenRank.com에서 바로 불러옵니다.",
+                self._m("Sample data is missing. Set GENRANK_API_KEY to load live data from GenRank.com.", "예시 데이터가 없습니다. GENRANK_API_KEY를 설정하면 GenRank.com에서 바로 불러옵니다."),
                 code="FIXTURE_MISSING",
             )
         with p.open("r", encoding="utf-8") as fh:
@@ -275,7 +314,7 @@ class GenRankClient:
             wait = 60.0 - (now - self._hour[0])
             if wait > self.max_wait_seconds:
                 raise GenRankRateLimited(
-                    f"GenRank.com 요청이 잠시 몰렸습니다. {int(wait) + 1}초 뒤에 다시 시도해 주세요.",
+                    self._m(f"GenRank.com is busy right now. Try again in {int(wait) + 1}s.", f"GenRank.com 요청이 잠시 몰렸습니다. {int(wait) + 1}초 뒤에 다시 시도해 주세요."),
                     code="RATE_LIMITED",
                     status=429,
                     retry_after=int(wait) + 1,
@@ -336,7 +375,7 @@ class GenRankClient:
                     self.last_stale = True
                     return entry["body"]
                 raise GenRankRateLimited(
-                    "GenRank.com 오늘 요청 한도를 다 썼습니다. 한국 시간 자정 이후에 다시 불러옵니다.",
+                    self._m("Today's GenRank.com request limit is used up. Data refreshes after midnight KST.", "GenRank.com 오늘 요청 한도를 다 썼습니다. 한국 시간 자정 이후에 다시 불러옵니다."),
                     code="QUOTA_EXCEEDED",
                     status=429,
                     retry_after=int(max(1, self._quota_blocked_until - now)),
@@ -366,7 +405,7 @@ class GenRankClient:
                     self.last_stale = True
                     return entry["body"]
                 raise GenRankUnavailable(
-                    "GenRank.com API에 연결하지 못했습니다. 잠시 뒤 다시 시도해 주세요.",
+                    self._m("Could not reach the GenRank.com API. Please try again shortly.", "GenRank.com API에 연결하지 못했습니다. 잠시 뒤 다시 시도해 주세요."),
                     code="NETWORK_ERROR",
                 ) from exc
 
@@ -416,9 +455,9 @@ class GenRankClient:
                     self.last_stale = True
                     self.last_error_code = code or "RATE_LIMITED"
                     return entry["body"]
-                wait_txt = f" {retry}초 뒤에" if retry else " 잠시 뒤에"
+                wait_txt = self._m(f" in {retry}s.", " in a moment.") if retry else self._m(" in a moment.", " 잠시 뒤에")
                 raise GenRankRateLimited(
-                    f"GenRank.com 요청 한도에 걸렸습니다.{wait_txt} 다시 시도해 주세요.",
+                    self._m(f"GenRank.com rate limit hit.{wait_txt} Please try again.", f"GenRank.com 요청 한도에 걸렸습니다.{wait_txt} 다시 시도해 주세요."),
                     code=code or "RATE_LIMITED",
                     status=429,
                     retry_after=retry,
@@ -427,7 +466,7 @@ class GenRankClient:
             if status in (401, 403):
                 self.last_error_code = code or "UNAUTHORIZED"
                 raise GenRankConfigError(
-                    "GenRank.com API 키가 없거나 사용할 수 없습니다. 서버의 GENRANK_API_KEY 설정을 확인해 주세요.",
+                    self._m("The GenRank.com API key is missing or invalid. Check GENRANK_API_KEY on the server.", "GenRank.com API 키가 없거나 사용할 수 없습니다. 서버의 GENRANK_API_KEY 설정을 확인해 주세요."),
                     code=code or "UNAUTHORIZED",
                     status=503,
                 )
@@ -435,7 +474,7 @@ class GenRankClient:
             if status == 404:
                 self.last_error_code = code or "NOT_FOUND"
                 raise GenRankNotFound(
-                    "GenRank.com에 해당 항목이 없습니다.",
+                    self._m("That item does not exist on GenRank.com.", "GenRank.com에 해당 항목이 없습니다."),
                     code=code or "NOT_FOUND",
                     status=404,
                 )
@@ -443,7 +482,7 @@ class GenRankClient:
             if status == 410:
                 self.last_error_code = code or "GONE"
                 raise GenRankGone(
-                    "GenRank.com 인덱스에서 제거된 항목입니다.",
+                    self._m("This item was removed from the GenRank.com index.", "GenRank.com 인덱스에서 제거된 항목입니다."),
                     code=code or "GONE",
                     status=410,
                 )
@@ -454,14 +493,14 @@ class GenRankClient:
                     self.last_error_code = code or "UNAVAILABLE"
                     return entry["body"]
                 raise GenRankUnavailable(
-                    "GenRank.com API가 지금 응답하지 않습니다. 잠시 뒤 다시 시도해 주세요.",
+                    self._m("The GenRank.com API is not responding right now. Please try again shortly.", "GenRank.com API가 지금 응답하지 않습니다. 잠시 뒤 다시 시도해 주세요."),
                     code=code or "UNAVAILABLE",
                     status=503,
                 )
 
             self.last_error_code = code or f"HTTP_{status}"
             raise GenRankResponseError(
-                api_message or f"GenRank.com API가 예상치 못한 응답을 보냈습니다 ({status}).",
+                api_message or self._m(f"GenRank.com API returned an unexpected response ({status}).", f"GenRank.com API가 예상치 못한 응답을 보냈습니다 ({status})."),
                 code=code or f"HTTP_{status}",
                 status=502,
             )
@@ -488,12 +527,12 @@ class GenRankClient:
         """GET /categories/{key}/rankings?language=ko&limit=20 — top rows of the latest kept edition."""
         self.last_stale = False
         if not _SAFE_CATEGORY_KEY.match(key or ""):
-            raise GenRankNotFound("그런 카테고리가 없습니다.", code="NOT_FOUND", status=404)
+            raise GenRankNotFound(self._m("That category does not exist.", "그런 카테고리가 없습니다."), code="NOT_FOUND", status=404)
         if not self._live_guard():
             body = self._fixture_ranking(key)
             if body is None:
                 raise GenRankUnavailable(
-                    "이 카테고리의 순위는 로컬 예시 데이터에 없습니다. GENRANK_API_KEY를 설정하면 GenRank.com에서 불러옵니다.",
+                    self._m("No local sample exists for this category. Set GENRANK_API_KEY to load it from GenRank.com.", "이 카테고리의 순위는 로컬 예시 데이터에 없습니다. GENRANK_API_KEY를 설정하면 GenRank.com에서 불러옵니다."),
                     code="FIXTURE_MISSING",
                 )
             return body
@@ -534,10 +573,10 @@ class GenRankClient:
         """GET /entities/{slug}/overview?language=ko — one call for the entity page."""
         self.last_stale = False
         if not slug or not _SAFE_SLUG.match(slug):
-            raise GenRankNotFound("그런 브랜드가 없습니다.", code="NOT_FOUND", status=404)
+            raise GenRankNotFound(self._m("That brand does not exist.", "그런 브랜드가 없습니다."), code="NOT_FOUND", status=404)
         if not self._live_guard():
             raise GenRankUnavailable(
-                "브랜드 페이지는 GenRank.com API 키가 있어야 열립니다.",
+                self._m("Brand pages open only with a GenRank.com API key.", "브랜드 페이지는 GenRank.com API 키가 있어야 열립니다."),
                 code="FIXTURE_MISSING",
             )
         quoted = urllib.parse.quote(slug, safe="")
@@ -552,10 +591,10 @@ class GenRankClient:
         """GET /questions/{slug}/results?language=ko — answers per AI service for one question."""
         self.last_stale = False
         if not slug or not _SAFE_SLUG.match(slug):
-            raise GenRankNotFound("그런 질문이 없습니다.", code="NOT_FOUND", status=404)
+            raise GenRankNotFound(self._m("That question does not exist.", "그런 질문이 없습니다."), code="NOT_FOUND", status=404)
         if not self._live_guard():
             raise GenRankUnavailable(
-                "질문 페이지는 GenRank.com API 키가 있어야 열립니다.",
+                self._m("Question pages open only with a GenRank.com API key.", "질문 페이지는 GenRank.com API 키가 있어야 열립니다."),
                 code="FIXTURE_MISSING",
             )
         quoted = urllib.parse.quote(slug, safe="")
@@ -582,14 +621,15 @@ class GenRankClient:
             return {"models": []}
 
     def latest_edition(self):
-        """GET /runs?language=ko&weeks=2 — latest *completed* national Korean week."""
+        """GET /runs?language=xx&weeks=N — latest *completed* national week for this language."""
         self.last_stale = False
         if not self._live_guard():
             return self._fixture_edition()
+        weeks = self._runs_weeks()
         body = self._request(
             "/runs",
-            {"language": self.language, "weeks": "2"},
-            cache_name=f"runs_{self.language}_w2.json",
+            {"language": self.language, "weeks": str(weeks)},
+            cache_name=f"runs_{self.language}_w{weeks}.json",
             ttl=self.runs_ttl_seconds,
         )
         runs = body.get("runs") or []
@@ -616,7 +656,7 @@ class GenRankClient:
         """Latest week / methodology visible in local cache or fixtures, without any API call."""
         week, version = None, None
         try:
-            runs_entry = self._load_entry(f"runs_{self.language}_w2.json")
+            runs_entry = self._load_entry(f"runs_{self.language}_w{self._runs_weeks()}.json")
             if runs_entry:
                 body = runs_entry.get("body") or {}
                 for r in body.get("runs") or []:
@@ -648,9 +688,12 @@ class GenRankClient:
         except Exception:  # pragma: no cover - defensive
             pass
         if week is None or version is None:
-            fx = self._fixture_edition()
-            week = week or fx.get("week_start")
-            version = version or fx.get("methodology_version")
+            # Fixture fallback only applies to the Korean samples (the English
+            # index has no local samples).
+            if self.language == "ko":
+                fx = self._fixture_edition()
+                week = week or fx.get("week_start")
+                version = version or fx.get("methodology_version")
         return {"week_start": week, "methodology_version": version}
 
     def rankings_cached_count(self):

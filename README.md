@@ -1,4 +1,4 @@
-# 🧾 블라인드 결정장애 재판소 (Blind Verdict Court)
+# 🧾 블라인드 결정장애 재판소 (Blind Verdict Court) — v2.1 (제로 크롭 초상화 + AI 배심원단)
 
 > **GenRank.com 개발 트랙 공모전 2027 출품작** — 둘 중 끌리는 쪽만 고르면, GenRank.com의 실제 AI 종합 순위표와 내 취향이 얼마나 맞는지 **감열지 판결 영수증**으로 판정해 주는 블라인드 1:1 재판소.
 
@@ -7,6 +7,51 @@
 - **한 줄 소개**: 카테고리를 고르고 순위를 모른 채 4~6번 “가 vs 나”를 고르면, 내 1위 브랜드의 실제 GenRank.com 순위·점수·전주 대비 변화와 **AI 순응도 %**, 라운드별 반란 내역이 영수증으로 나옵니다.
 - **핵심 데이터**: GenRank.com API v2 한국어 인덱스(`language=ko`, 측정 주 `2026-12-27` 주, 방법론 `v7.3`)의 실제 순위 응답. 화면의 모든 순위·점수·변동은 API 응답에서만 나오며 코드에 박아 둔 값이 없습니다.
 - **출처**: 화면 곳곳과 영수증에 **`출처: GenRank.com`** + 측정 주 + 방법론 버전을 표기하고, 데이터가 나온 곳마다 `https://www.genrank.com/ko-kr/c/{key}`, `https://www.genrank.com/ko-kr/e/{slug}`, `https://www.genrank.com/ko-kr/q/{slug}` 링크를 답니다.
+
+---
+
+## v2.1 (2026-12-29) — 얼굴 안 잘리는 프레이밍 + 실데이터 AI 배심원단
+
+사용자 피드백: *"사진을 가져오려면 얼굴좀 안잘린거로가져오지 근데 이런건 그냥 사이트지 에이젼트랑 무슨관계가있어?"* → "좋아 둘다"
+
+1. **제로 크롭 초상화·사진 프레이밍 (`media.py` + `static/style.css` + `templates.py` + `static/app.js`)**
+   - `_fit_for(width, height, url, category_key)` 규칙(썸네일 실제 픽셀 치수 + 카테고리 기반):
+     - 로고/워드마크 URL, 치수 미상 → `contain`
+     - 세로·근정사각(`h/w >= 0.80`, 즉 `w/h <= 1.25`) → `contain` — 예: Beyoncé 900×1200
+     - 넓은 단체컷·파노라마(`w/h >= 1.65`) → `contain` — 예: BTS 960×377
+     - 가로 사진(`1.25 < w/h < 1.65`): 인물 성향 카테고리(`people*`, `content-music*`, `content-film*`, `content-tv*`, `animals-dogs`, `animals-pets`) → `contain`; 그 외(차·여행·커피 등)만 `cover` + CSS `object-position: center 15%` + 클래스 `is-portrait-safe`
+   - `contain` 이미지는 `.option-art.has-mat` **박물관 클리핑 매트 프레임**(따뜻한 `#F4EFE4` 지면 + 먹색 헤어라인 이중 테두리)에 들어가 흰 여백 막대가 아니라 편집 디자인처럼 보입니다. 모바일 390px 에서는 프레임을 1:1 정사각으로 키워 세로 얼굴이 더 크게 보이면서 두 카드가 나란히 들어갑니다.
+   - v2 캐시에 `fit: cover` 로 저장된 옛 항목도 읽을 때 치수로 다시 계산합니다. 카테고리 키가 `image_for(..., category_key=...)` 까지 전달됩니다.
+2. **AI 배심원단 토론실 (`court.build_ai_jury` + `server.ai_jury` + `templates.render_ai_jury` + `static/app.js` + `static/style.css`)**
+   - **100% 실데이터**: 배심원 명단은 `GET /api/v2/models?language=xx` (EN: Google AI Overviews · GPT-6 Luna · Claude Haiku 5.5 · Gemini 3.5 Flash-Lite · Google AI Mode · Microsoft Copilot / KO: GPT-6 Luna · Naver AI Briefing · Claude Haiku 5.5 · Gemini 3.5 Flash-Lite · Google AI Overviews · Naver AI Tab).
+   - 모델별 기록은 `GET /api/v2/entities/{slug}/overview?language=xx` 가 실제로 돌려주는 `questions[].models[] {model_id, trials, mentions, mean_rank, cited}` 와 `questions[].{slug,text,status,inclusion_rate_4w,mean_rank}`, `entity.score_summary`, `categories[]` 뿐입니다. LLM 추가 호출·발명된 투표표는 없습니다.
+   - 배심원 수치 = 그 모델 자신의 행 합계: `mentions / trials`, 언급률, 언급 가중 `mean_rank`. **입장**: 그 모델의 `mean_rank` 가 GenRank 가 공개한 종합 평균 순위(같은 질문들의 `questions[].mean_rank` 언급 가중 평균)보다 높으면 `BACKED / 지지`, 낮으면 `DISSENTED / 반대`, 언급 0 이면 `NO MENTION / 언급 없음`, 행이 없으면 `NO RECORD / 기록 없음`.
+   - per-model 행이 없는 엔티티는 전원 `ABSTAIN / 기권` + “종합 순위표 신호만 인용(순위·전체·점수·1위와의 격차)” 라고 명시 — 개별 모델 점수를 지어내지 않습니다.
+   - **블라인드 규칙 유지**: 배심원단은 5라운드가 끝난 뒤 영수증(`/r/...`, `POST /api/verdict` 의 `verdict.jury` + `jury_html`)에만 나옵니다. `/api/bracket`, 대진표 JSON, 재판 중 화면에는 `jury` 관련 데이터가 전혀 없고, entity overview 호출도 재판이 끝나는 순간 한 번만(30분 캐시/ETag) 일어납니다.
+   - 상호작용: `⚖️ Run Jury Deliberation / ⚖️ 배심원단 평결 열기` → 법봉 타격 → 배심원 카드 6장이 260ms 간격으로 한 명씩 공개 → 표 집계·평결 헤드라인 등장 → `↻ Replay deliberation / ↻ 평결 다시 보기`. 새로고침 없이, 모바일·데스크톱 모두, EN/KO 모두 동작합니다(JS 꺼짐 시에도 카드가 그대로 보이는 점진적 향상).
+   - `scripts/e2e_v21.py` → `screenshots-v21/` (v21-01~04 필수 + 보너스), `tests/test_v21.py` 신규 22개 포함 총 125개 테스트.
+
+---
+
+## v2 (2026-12-29) — 글로벌 EN/KO + 이미지 카드
+
+사용자 피드백: *"이건 너무 국내용으로 된것 같고 둘중하나 고르라고할거면 이미지로 배치해주는게 좋겠어"*
+
+1. **EN | KO 토글 (마스트헤드 우측 상단)**
+   - `?lang=en` / `?lang=ko` 가 항상 우선하고, 클릭 시 `court_lang` 쿠키(1년)로 저장됩니다. 쿠키가 없으면 `Accept-Language` 가 `ko` 를 선호할 때만 한국어, 그 외에는 **영어**가 기본입니다.
+   - 모든 UI 문구·판정 등급(EN: `AI Twin / Teacher's Pet / Balanced Instinct / Subtle Rebel / Hidden Master / Plot Twist`), 영수증(SSR + Canvas PNG), 오류 화면, OG 카드가 언어별로 나옵니다.
+   - `<html lang>`, `rel=alternate hreflang=en|ko|x-default`, `og:locale`(`en_US`/`ko_KR`)까지 언어별로 다릅니다.
+   - 출처 문구·링크도 언어별로 정확합니다: EN `Source: GenRank.com` + `https://www.genrank.com/en-us/...`, KO `출처: GenRank.com` + `https://www.genrank.com/ko-kr/...`.
+2. **글로벌 데이터 (GenRank `language=en`)**
+   - 영어 인덱스는 **카테고리 657개 · 재판 가능(레벨 2+, 브랜드 8+, 질문 1+) 573개**, 최신 완료 측정 주 `2026-11-29` (방법론 v5.1). 한국어 인덱스는 재판 가능 623개 · `2026-12-27` 주(v7.3).
+   - `GenRankClient` 는 언어별로 분리 캐시합니다 (`categories_en.json` / `rankings_{key}_en.json` / `runs_en_w12.json` …). 영어 `/runs` 는 발행 간격이 길어 `weeks=12` 로 조회하고, 성공한 마지막 완료 주를 씁니다.
+   - 영어 대표 법정 6곳: Music Artists · Film & Cinema · Gaming · Destinations & Tourism · Shoes & Sneakers · Coffee (+ 추가 칩: AI Assistants & Chatbots, Smartphones & Tablets, Television & Streaming, Cars & Sedans, Dogs, Anime Series). 모든 키는 실 API 에서 재판 가능함을 확인했습니다.
+3. **이미지 듀얼 카드**
+   - 서버가 옵션의 이미지를 미리 해석해 `/api/bracket` 의 각 엔티티 `img {src, art, fit, credit, w, h}` 에 넣습니다. 순위·점수·`#1` 은 절대 넣지 않습니다(블라인드 유지, alt 는 이름만).
+   - **1차 소스**: Wikipedia API 썸네일 (`media.py`, `data/media_cache/` 디스크 캐시, git-ignored; Wikipedia 요청은 초당 ~3회로 제한하고 `thumb.wikimedia.org`/`upload.wikimedia.org` 호스트만 허용). 이름이 맞지 않는 문서("Minecraft modding" 등)는 거부합니다.
+   - **폴백**: `/api/card-art.svg?name=&cat=&v=&lang=&c=` — 크림/먹/주홍/숲색 신문 포스터(큰 세리프 모노그램 + 카테고리별 라인 모티프 20종 + 하프톤 + `BLIND PICK` 고무인). 이미지 로드 실패 시 JS `onerror` 가 자동으로 이 포스터로 교체합니다.
+   - 데스크톱은 좌우 포스터 카드 + 가운데 `VS`, 모바일 390px 은 **두 이미지가 한 화면에 나란히** 보입니다(4:3→16:11 프레임, 로고/세로 이미지는 `contain`, 사진은 `cover`).
+   - 호버/포커스 시 주홍 `PICK` 고무인 스탬프, 선택 시 카드 하단 주홍 반전 + `PICKED` 스탬프.
 
 ---
 
@@ -100,10 +145,12 @@ python3 server.py
 
 | 경로 | 설명 |
 | --- | --- |
-| `GET /api/health` | `{ok, mode, has_api_key, latest_week, methodology_version, categories_cached, playable_categories, rankings_cached, …}` — 키 자체는 노출하지 않음 |
+| `GET /api/health?lang=` | `{ok, mode, has_api_key, latest_week, methodology_version, categories_cached, playable_categories, rankings_cached, languages:{en:{…}, ko:{…}}, media_network, …}` — 키 자체는 노출하지 않음 |
 | `GET /api/categories?q=&limit=&offset=` | 재판 가능 카테고리(레벨 2+ · 브랜드 8+ · 질문 1+) 검색·목록. `q`는 이름·영문명·키·1위 브랜드명 매칭 |
-| `GET /api/bracket?category=…&seed=…&rounds=4|5|6` | 결정론적 **블라인드** 대진표(이름만, 순위/점수 미포함) |
-| `POST /api/verdict` | `{category, seed, rounds, picks:"ababa", rival?:{pick, by}}` → 채점 JSON + `receipt_html` + `actions_html` |
+| `GET /api/bracket?category=…&seed=…&rounds=4|5|6&lang=en|ko` | 결정론적 **블라인드** 대진표(이름 + 중립 이미지 `img` 만, 순위/점수 미포함) |
+| `POST /api/verdict` | `{category, seed, rounds, picks:"ababa", lang, rival?:{pick, by}}` → 채점 JSON + `receipt_html` + `actions_html` |
+| `GET /api/media?name=&cat=&v=&lang=&c=` | 단일 엔티티 이미지 조회(위키 썸네일 또는 `image:null` + SVG 포스터 `art`) |
+| `GET /api/card-art.svg?name=&cat=&v=&lang=&c=` | 편집 디자인 SVG 포스터 카드(폴백, 800×600) |
 
 ### SEO · 메타 · 에셋
 
@@ -136,6 +183,7 @@ python3 -m unittest tests.test_server -v
 ```
 
 - `tests/test_court.py` (27개): 대진표 결정론·티어 배분(4/5/6라운드)·블라인드 페이로드(순위/점수 미노출)·채점 수학(AI 순응도·반란·순위차)·`rank_delta = previous_rank − rank`·6단계 판정 경계·공유 링크 왕복·도전자 대결·시드/픽 검증.
+- `tests/test_v2.py` (33개): i18n 언어 선택 규칙, EN/KO 캐시 분리·`weeks=12`, 위키 해석기(디스크 캐시·호스트 허용·관련성 필터·표지 fit), SVG 포스터(결정론·블라인드·이스케이프), 영어 SSR/API·영수증 라벨·PNG 라벨·OG 영어, 가짜 위키로 실제 위키 이미지 경로 검증.
 - `tests/test_server.py` (42개): 가짜 전송기(`FakeTransport`)로 실제 HTTP 서버를 띄워 **모든 페이지의 SSR 메타/OG/canonical/출처 텍스트**, `/robots.txt`, `/sitemap.xml`, `/og.png|svg`, API 검증·오류(400/404/410/422/429/503/네트워크)·`ETag` 304·**새 측정 주 감지 시 즉시 재확인**·429 시 캐시 대체·fixture 모드, 그리고 **가짜 센트리 키가 어떤 응답 본문·헤더에도 없는지**를 검사합니다. 실제 GenRank.com 쿼터는 쓰지 않습니다.
 - 샘플 데이터(`data/categories.json`, `data/rankings/*.json`)는 `.gitignore` 대상이라, 저장소를 새로 받은 환경에서는 해당 테스트가 자동으로 건너뛰어집니다.
 - **실서버 E2E**(실제 API 키 + Chromium/Playwright, 1280×800 · 390×844):
@@ -153,12 +201,16 @@ genrank-blind-court/
 ├── server.py            # ThreadingHTTPServer: 라우팅, SSR, JSON API, robots/sitemap/og/static
 ├── templates.py         # 모든 HTML 페이지 + 영수증 컴포넌트 (CSP 안전, 인라인 스타일/스크립트 없음)
 ├── court.py             # 시드 대진표 생성, 픽 재생, 채점, 판정 문구, 공유 링크
-├── genrank_client.py    # GenRank API v2 클라이언트 (디스크 캐시·ETag·주간 갱신·한도·fixture)
+├── genrank_client.py    # GenRank API v2 클라이언트 (언어별 캐시·ETag·주간 갱신·한도·fixture·clone_with_language)
+├── i18n.py              # 언어 선택(쿼리>쿠키>Accept-Language>en), 사이트 상수, 영수증 라벨(EN/KO)
+├── media.py             # Wikipedia 썸네일 해석기(디스크 캐시) + 편집 SVG 포스터 생성기
 ├── og.py                # /og.png (Pillow) · /og.svg 동적 OG 카드
 ├── static/style.css     # 신문+감열지 디자인 시스템
 ├── static/app.js        # 재판 플레이, Canvas 영수증 PNG, 검색, localStorage 기록
-├── scripts/e2e_check.py # 실서버 + Playwright E2E 점검
-├── tests/               # test_court.py · test_server.py · fixtures/(단일 응답 샘플 2개)
+├── scripts/e2e_check.py # (v1) 실서버 + Playwright E2E 점검
+├── scripts/e2e_v2.py    # (v2) EN/KO + 이미지 카드 실서버 E2E → screenshots-v2/
+├── scripts/e2e_v21.py   # (v2.1) 제로 크롭 프레이밍 + AI 배심원단 실서버 E2E → screenshots-v21/
+├── tests/               # test_court.py · test_server.py · test_v2.py · fixtures/(샘플 2개 + en/ 영어 픽스처)
 ├── data/                # (git-ignored) 로컬 샘플 categories.json, rankings/*.json, cache/
 ├── .env.example
 └── .gitignore           # .env, *.pyc, __pycache__/, data/cache/, data/categories.json, data/rankings/

@@ -1,7 +1,96 @@
-/* 블라인드 결정장애 재판소 — client play, receipt PNG, category search, local log.
-   No dependencies. All data comes from the same-origin API (GenRank.com proxied server-side). */
+/* Blind Verdict Court v2 — client play (image duel cards), receipt PNG, category search, local log.
+   No dependencies. All data comes from the same-origin API (GenRank.com proxied server-side).
+   Language comes from <html lang="en|ko"> (SSR) — every string below exists in both. */
 (function () {
   'use strict';
+
+  var LANG = (document.documentElement.lang || 'en').toLowerCase().indexOf('ko') === 0 ? 'ko' : 'en';
+
+  var I18N = {
+    en: {
+      round: function (n, total) { return 'Round ' + n + ' / ' + total; },
+      blindTag: 'Rankings hidden',
+      vs: 'VS',
+      keyA: 'A', keyB: 'B',
+      optionAria: function (k, name) { return k + ': choose ' + name; },
+      announceRound: function (n, a, b) { return 'Round ' + n + '. ' + a + ', ' + b + '. Pick the one that pulls you in.'; },
+      announcePicked: function (name) { return name + ' chosen. Recorded.'; },
+      stamp: 'PICKED',
+      loadingTitle: 'Preparing the court',
+      loadingSub: "Building a bracket from this week's GenRank.com rankings",
+      judgingTitle: 'Writing the verdict',
+      judgingSub: 'Grading your picks against the real GenRank.com ranks',
+      errorTitle: 'Could not continue the trial',
+      retry: 'Try again',
+      retryVerdict: 'Judge again',
+      otherCat: 'Pick another category →',
+      loadFail: 'Could not load the bracket. Please try again shortly.',
+      verdictFail: 'Could not compute the verdict. Please try again shortly.',
+      hintFinished: 'Trial over. The picks live in the receipt address, so anyone you send it to replays the same result.',
+      docTitle: function (cat, name, rank, title) { return cat + ' verdict: your #1 ' + name + ' (GenRank #' + rank + ') · ' + title; },
+      announceEnd: function (name, rank, pct) { return 'Verdict ready. Your #1 is ' + name + ', GenRank #' + rank + '. AI compliance ' + pct + ' percent.'; },
+      logLine: function (cat, champ) { return cat + ' · #1 ' + champ; },
+      logMeta: function (rank, pct, seed, picks) { return 'GenRank #' + rank + ' · AI compliance ' + pct + '% · bracket #' + seed + ' · ' + picks; },
+      clearArm: 'Press again to erase the history in this browser',
+      clear: 'Clear history',
+      searchHintInit: 'Busiest categories first. Type a name to narrow it down.',
+      searchEmpty: function (q) { return 'No category matches “' + q + '”. Try broader words like coffee, film, dogs.'; },
+      searchSearching: function (q) { return q ? 'Searching for “' + q + '”…' : 'Loading categories…'; },
+      searchFail: 'Could not load categories. Please try again shortly.',
+      searchMsg: function (q) { return '“' + q + '” not found.'; },
+      catMeta: function (brands, questions, leader) { return 'brands ' + brands + ' · questions ' + questions + (leader ? ' · #1 ' + leader : ''); },
+      copiedLink: 'Receipt link copied.',
+      copiedChallenge: 'Challenge link copied. Send it to a friend.',
+      copiedFail: 'Could not copy. Please copy the address from the address bar.',
+      challengeFail: 'Could not copy. Please copy the challenge page address.',
+      pngOk: 'Receipt PNG saved.',
+      pngFail: 'Could not build the PNG. Take a screenshot instead.',
+      verdictMissing: 'Receipt data could not be read. Please refresh the page.',
+      copyErr: 'Could not copy. Please copy the address from the address bar.'
+    },
+    ko: {
+      round: function (n, total) { return '제 ' + n + ' / ' + total + ' 회'; },
+      blindTag: '순위 비공개',
+      vs: '대',
+      keyA: '가', keyB: '나',
+      optionAria: function (k, name) { return k + ': ' + name + ' 선택'; },
+      announceRound: function (n, a, b) { return '제 ' + n + ' 회. ' + a + ', ' + b + '. 끌리는 쪽을 고르세요.'; },
+      announcePicked: function (name) { return name + ' 선택. 기록했습니다.'; },
+      stamp: '기록',
+      loadingTitle: '법정을 준비하는 중',
+      loadingSub: 'GenRank.com 이번 주 순위로 대진표를 짭니다',
+      judgingTitle: '판결문을 쓰는 중',
+      judgingSub: 'GenRank.com 실제 순위와 맞춰 보는 중',
+      errorTitle: '재판을 이어 가지 못했습니다',
+      retry: '다시 시도',
+      retryVerdict: '다시 판정',
+      otherCat: '다른 카테고리 고르기 →',
+      loadFail: '대진표를 불러오지 못했습니다. 잠시 뒤 다시 시도해 주세요.',
+      verdictFail: '판정을 계산하지 못했습니다. 잠시 뒤 다시 시도해 주세요.',
+      hintFinished: '재판이 끝났습니다. 영수증 주소에는 선택이 그대로 담겨 있어 친구에게 보내면 같은 결과가 재현됩니다.',
+      docTitle: function (cat, name, rank, title) { return cat + ' 재판 결과: 내 1위 ' + name + ' (GenRank ' + rank + '위) · ' + title; },
+      announceEnd: function (name, rank, pct) { return '판결이 끝났습니다. 당신의 1위는 ' + name + ', GenRank ' + rank + '위. AI 순응도 ' + pct + '퍼센트.'; },
+      logLine: function (cat, champ) { return cat + ' · 1위 ' + champ; },
+      logMeta: function (rank, pct, seed, picks) { return 'GenRank ' + rank + '위 · AI 순응도 ' + pct + '% · 대진표 #' + seed + ' · ' + picks; },
+      clearArm: '한 번 더 누르면 이 브라우저의 기록을 지웁니다',
+      clear: '기록 비우기',
+      searchHintInit: '브랜드가 많은 순서입니다. 이름을 입력하면 바로 좁혀집니다.',
+      searchEmpty: function (q) { return '‘' + q + '’에 해당하는 카테고리가 없습니다. ‘커피’, ‘드라마’, ‘강아지’처럼 넓게 검색해 보세요.'; },
+      searchSearching: function (q) { return q ? '‘' + q + '’ 찾는 중…' : '카테고리 목록을 불러오는 중…'; },
+      searchFail: '카테고리를 불러오지 못했습니다. 잠시 뒤 다시 시도해 주세요.',
+      searchMsg: function (q) { return '‘' + q + '’를 찾지 못했습니다.'; },
+      catMeta: function (brands, questions, leader) { return '브랜드 ' + brands + ' · 질문 ' + questions + (leader ? ' · 1위 ' + leader : ''); },
+      copiedLink: '영수증 링크를 복사했습니다.',
+      copiedChallenge: '도전장 링크를 복사했습니다. 친구에게 보내 보세요.',
+      copiedFail: '복사하지 못했습니다. 주소창의 주소를 직접 복사해 주세요.',
+      challengeFail: '복사하지 못했습니다. 도전장 페이지 주소를 직접 복사해 주세요.',
+      pngOk: '영수증 PNG를 저장했습니다.',
+      pngFail: 'PNG를 만들지 못했습니다. 화면을 캡처해 주세요.',
+      verdictMissing: '영수증 데이터를 읽지 못했습니다. 페이지를 새로고침해 주세요.',
+      copyErr: '복사하지 못했습니다. 주소창의 주소를 직접 복사해 주세요.'
+    }
+  };
+  var T = I18N[LANG] || I18N.en;
 
   var LOG_KEY = 'blindcourt.log.v1';
   var NAME_KEY = 'blindcourt.by.v1';
@@ -22,6 +111,87 @@
     try { return window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (e) { return false; }
   }
   function safeJson(raw) { try { return JSON.parse(raw); } catch (e) { return null; } }
+
+  // ----------------------------------------------------------------------- //
+  // image cards: every card image falls back to its editorial SVG poster
+  // ----------------------------------------------------------------------- //
+  function bindArt(scope) {
+    $$('img[data-art]', scope || document).forEach(function (img) {
+      if (img.dataset.artBound === '1') return;
+      img.dataset.artBound = '1';
+      img.addEventListener('error', function () {
+        var art = img.getAttribute('data-art') || '';
+        if (art && img.getAttribute('src') !== art) {
+          img.setAttribute('src', art);
+          img.classList.add('is-contain');
+          img.classList.remove('is-portrait-safe');
+          var artBox = img.closest ? img.closest('.option-art') : null;
+          if (artBox) artBox.classList.add('has-mat');
+          var credit = artBox ? $('.option-credit', artBox) : null;
+          if (credit) credit.remove();
+        }
+      });
+    });
+  }
+
+  function buildOption(side, ent) {
+    var img = ent.img || {};
+    var src = img.src || img.art || '';
+    var art = img.art || src;
+    var fit = img.fit || 'cover';
+    var credit = img.credit || '';
+    var key = side === 'a' ? T.keyA : T.keyB;
+
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'option';
+    btn.dataset.side = side;
+
+    var artBox = document.createElement('span');
+    var isContain = fit === 'contain';
+    artBox.className = isContain ? 'option-art has-mat' : 'option-art';
+
+    var im = document.createElement('img');
+    im.className = isContain ? 'option-img is-contain' : 'option-img is-portrait-safe';
+    im.src = src;
+    im.setAttribute('data-art', art);
+    im.alt = ent.name || '';
+    im.width = 800;
+    im.height = 600;
+    im.loading = 'eager';
+    im.decoding = 'async';
+    artBox.appendChild(im);
+
+    if (credit) {
+      var cr = document.createElement('span');
+      cr.className = 'option-credit';
+      cr.textContent = credit;
+      artBox.appendChild(cr);
+    }
+    var st = document.createElement('span');
+    st.className = 'option-stamp';
+    st.setAttribute('aria-hidden', 'true');
+    st.textContent = LANG === 'ko' ? '선택' : 'PICK';
+    artBox.appendChild(st);
+
+    var bodyEl = document.createElement('span');
+    bodyEl.className = 'option-body';
+    var k = document.createElement('span');
+    k.className = 'option-key';
+    k.setAttribute('aria-hidden', 'true');
+    k.textContent = key;
+    var nm = document.createElement('span');
+    nm.className = 'option-name';
+    nm.textContent = ent.name || '';
+    bodyEl.appendChild(k);
+    bodyEl.appendChild(nm);
+
+    btn.appendChild(artBox);
+    btn.appendChild(bodyEl);
+    btn.setAttribute('aria-label', T.optionAria(key, ent.name || ''));
+    bindArt(btn);
+    return btn;
+  }
 
   // ----------------------------------------------------------------------- //
   // localStorage: name + verdict log (browser only, never sent to a server)
@@ -74,10 +244,10 @@
       main.className = 'log-main';
       var a = document.createElement('a');
       a.href = item.path;
-      a.textContent = (item.categoryName || item.category) + ' · 1위 ' + item.champion;
+      a.textContent = T.logLine(item.categoryName || item.category, item.champion);
       var meta = document.createElement('span');
       meta.className = 'log-meta';
-      meta.textContent = 'GenRank ' + item.rank + '위 · AI 순응도 ' + item.pct + '% · 대진표 #' + item.seed + ' · ' + String(item.picks || '').toUpperCase();
+      meta.textContent = T.logMeta(item.rank, item.pct, item.seed, String(item.picks || '').toUpperCase());
       main.appendChild(a);
       main.appendChild(meta);
       var badge = document.createElement('span');
@@ -99,14 +269,14 @@
     clearBtn.addEventListener('click', function () {
       if (!armed) {
         armed = true;
-        clearBtn.textContent = '한 번 더 누르면 이 브라우저의 기록을 지웁니다';
+        clearBtn.textContent = T.clearArm;
         clearTimeout(timer);
-        timer = setTimeout(function () { armed = false; clearBtn.textContent = '기록 비우기'; }, 4000);
+        timer = setTimeout(function () { armed = false; clearBtn.textContent = T.clear; }, 4000);
         return;
       }
       try { localStorage.removeItem(LOG_KEY); } catch (e) { /* ignore */ }
       armed = false;
-      clearBtn.textContent = '기록 비우기';
+      clearBtn.textContent = T.clear;
       renderLog();
     });
   }
@@ -133,14 +303,14 @@
 
     function renderRows(cats, q) {
       if (!cats.length) {
-        showMessage('‘' + q + '’에 해당하는 카테고리가 없습니다. ‘커피’, ‘드라마’, ‘강아지’처럼 넓게 검색해 보세요.', 'cat-empty');
+        showMessage(T.searchEmpty(q), 'cat-empty');
         return;
       }
       results.innerHTML = '';
       if (!q) {
         var hint = document.createElement('p');
         hint.className = 'cat-results-hint';
-        hint.textContent = '브랜드가 많은 순서입니다. 이름을 입력하면 바로 좁혀집니다.';
+        hint.textContent = T.searchHintInit;
         results.appendChild(hint);
       }
       cats.forEach(function (c) {
@@ -149,10 +319,10 @@
         a.href = '/c/' + encodeURIComponent(c.key);
         var name = document.createElement('span');
         name.className = 'cat-row-name';
-        name.textContent = c.name_ko;
+        name.textContent = (LANG === 'en' ? (c.name_en || c.name_ko) : c.name_ko) || c.key;
         var meta = document.createElement('span');
         meta.className = 'cat-row-meta';
-        meta.textContent = '브랜드 ' + c.brands + ' · 질문 ' + c.questions + (c.leaders && c.leaders[0] ? ' · 1위 ' + c.leaders[0].name : '');
+        meta.textContent = T.catMeta(c.brands, c.questions, c.leaders && c.leaders[0] ? c.leaders[0].name : '');
         a.appendChild(name);
         a.appendChild(meta);
         results.appendChild(a);
@@ -161,9 +331,9 @@
 
     function run(q) {
       var mySeq = ++seq;
-      showMessage(q ? '‘' + q + '’ 찾는 중…' : '카테고리 목록을 불러오는 중…');
+      showMessage(T.searchSearching(q));
       var limit = q ? 24 : 10;
-      fetch('/api/categories?q=' + encodeURIComponent(q) + '&limit=' + limit, { headers: { 'Accept': 'application/json' } })
+      fetch('/api/categories?lang=' + encodeURIComponent(LANG) + '&q=' + encodeURIComponent(q) + '&limit=' + limit, { headers: { 'Accept': 'application/json' } })
         .then(function (res) {
           return res.json().catch(function () { return null; }).then(function (data) { return { res: res, data: data }; });
         })
@@ -171,13 +341,13 @@
           if (mySeq !== seq) return;
           var data = r.data;
           if (!r.res.ok || !data || !data.ok) {
-            throw new Error((data && data.error && data.error.message) || '카테고리를 불러오지 못했습니다.');
+            throw new Error((data && data.error && data.error.message) || T.searchFail);
           }
           renderRows(data.categories || [], q);
         })
         .catch(function (err) {
           if (mySeq !== seq) return;
-          showMessage((err && err.message) || '카테고리를 불러오지 못했습니다. 잠시 뒤 다시 시도해 주세요.', 'cat-err');
+          showMessage((err && err.message) || T.searchFail, 'cat-err');
         });
     }
 
@@ -258,28 +428,28 @@
       var action = btn.dataset.action;
       if (action === 'save-png') {
         ev.preventDefault();
-        if (!verdict) { say('영수증 데이터를 읽지 못했습니다. 페이지를 새로고침해 주세요.', false); return; }
+        if (!verdict) { say(T.verdictMissing, false); return; }
         try {
           saveReceiptPng(verdict);
-          say('영수증 PNG를 저장했습니다.');
+          say(T.pngOk);
         } catch (e) {
-          say('PNG를 만들지 못했습니다. 화면을 캡처해 주세요.', false);
+          say(T.pngFail, false);
         }
       } else if (action === 'copy-link') {
         ev.preventDefault();
         var path = (verdict && verdict.share && verdict.share.receipt_path) || btn.dataset.copy || '';
         copyText(location.origin + path).then(function () {
-          say('영수증 링크를 복사했습니다.');
+          say(T.copiedLink);
         }).catch(function () {
-          say('복사하지 못했습니다. 주소창의 주소를 직접 복사해 주세요.', false);
+          say(T.copiedFail, false);
         });
       } else if (action === 'copy-challenge') {
         ev.preventDefault();
         if (!challengeBase) return;
         copyText(location.origin + withBy(challengeBase)).then(function () {
-          say('도전장 링크를 복사했습니다. 친구에게 보내 보세요.');
+          say(T.copiedChallenge);
         }).catch(function () {
-          say('복사하지 못했습니다. 도전장 페이지 주소를 직접 복사해 주세요.', false);
+          say(T.challengeFail, false);
         });
       } else if (action === 'open-challenge') {
         if (challengeBase) openA.setAttribute('href', withBy(challengeBase));
@@ -295,7 +465,69 @@
   }
 
   // ----------------------------------------------------------------------- //
-  // court (blind gauntlet)
+  // AI Jury deliberation panel (receipt only): sequential gavel + juror reveal
+  // ----------------------------------------------------------------------- //
+  function initJury(scope) {
+    $$('[data-jury]', scope || document).forEach(function (sec) {
+      if (sec.dataset.juryBound === '1') return;
+      sec.dataset.juryBound = '1';
+      var btn = $('[data-jury-run]', sec);
+      var live = $('[data-jury-live]', sec);
+      var jurors = $$('.juror', sec);
+      var runLabel = sec.dataset.runLabel || 'Run Jury Deliberation';
+      var replayLabel = sec.dataset.replayLabel || 'Replay deliberation';
+      var msgs = { init: sec.dataset.liveInit || '', running: sec.dataset.liveRunning || '', done: sec.dataset.liveDone || '' };
+      var timer = null;
+      var step = 260;
+
+      function setLive(msg) { if (live && msg) live.textContent = msg; }
+      function setBtn(label, expanded, disabled) {
+        if (!btn) return;
+        btn.textContent = label;
+        btn.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+        btn.disabled = !!disabled;
+      }
+      function seal() {
+        clearTimeout(timer);
+        sec.dataset.juryState = 'sealed';
+        setBtn(runLabel, false, false);
+        setLive(msgs.init);
+      }
+      function reveal(instant) {
+        clearTimeout(timer);
+        sec.dataset.juryState = 'running';
+        setBtn(replayLabel, true, true);
+        setLive(msgs.running);
+        timer = setTimeout(function () {
+          sec.dataset.juryState = 'open';
+          setBtn(replayLabel, true, false);
+          setLive(msgs.done);
+        }, instant ? 30 : step * (jurors.length + 1));
+      }
+
+      if (reduceMotion()) {
+        sec.dataset.juryState = 'open';
+        setBtn(replayLabel, true, false);
+        setLive(msgs.done);
+      } else {
+        seal();
+      }
+      if (btn) {
+        btn.addEventListener('click', function () {
+          if (sec.dataset.juryState === 'running') return;
+          if (sec.dataset.juryState === 'open') {
+            seal();
+            window.setTimeout(function () { reveal(reduceMotion()); }, 90);
+          } else {
+            reveal(reduceMotion());
+          }
+        });
+      }
+    });
+  }
+
+  // ----------------------------------------------------------------------- //
+  // court (blind gauntlet with image cards)
   // ----------------------------------------------------------------------- //
   function initCourt(root) {
     var cfg = {
@@ -309,8 +541,7 @@
     var announcer = $('[data-announcer]', root);
     var hint = $('.court-hint', root);
     var state = { bracket: null, round: 0, picks: [], champion: null, busy: false, finished: false, active: true };
-
-    var origHint = hint ? hint.textContent : '';
+    bindArt(root);
 
     function announce(text) {
       if (!announcer) return;
@@ -343,7 +574,7 @@
       box.setAttribute('role', 'alert');
       var t = document.createElement('p');
       t.className = 'court-error-title';
-      t.textContent = '재판을 이어 가지 못했습니다';
+      t.textContent = T.errorTitle;
       var m = document.createElement('p');
       m.textContent = message;
       var links = document.createElement('p');
@@ -351,12 +582,12 @@
       var retry = document.createElement('button');
       retry.type = 'button';
       retry.className = 'btn btn-ink';
-      retry.textContent = retryLabel || '다시 시도';
+      retry.textContent = retryLabel || T.retry;
       retry.addEventListener('click', retryFn);
       var other = document.createElement('a');
       other.className = 'link-arrow';
       other.href = '/#categories';
-      other.textContent = '다른 카테고리 고르기 →';
+      other.textContent = T.otherCat;
       links.appendChild(retry);
       links.appendChild(other);
       box.appendChild(t);
@@ -368,8 +599,8 @@
     function loadBracket() {
       state.active = true;
       state.busy = true;
-      showLoading('법정을 준비하는 중', 'GenRank.com 이번 주 순위로 대진표를 짭니다');
-      var url = '/api/bracket?category=' + encodeURIComponent(cfg.category) + '&seed=' + cfg.seed + '&rounds=' + cfg.rounds;
+      showLoading(T.loadingTitle, T.loadingSub);
+      var url = '/api/bracket?category=' + encodeURIComponent(cfg.category) + '&seed=' + cfg.seed + '&rounds=' + cfg.rounds + '&lang=' + encodeURIComponent(LANG);
       fetch(url, { headers: { 'Accept': 'application/json' } })
         .then(function (res) {
           return res.json().catch(function () { return null; }).then(function (data) { return { res: res, data: data }; });
@@ -377,7 +608,7 @@
         .then(function (r) {
           var data = r.data;
           if (!r.res.ok || !data || !data.ok) {
-            throw new Error((data && data.error && data.error.message) || '대진표를 불러오지 못했습니다. 잠시 뒤 다시 시도해 주세요.');
+            throw new Error((data && data.error && data.error.message) || T.loadFail);
           }
           state.bracket = data.bracket;
           state.round = 0;
@@ -389,7 +620,7 @@
         })
         .catch(function (err) {
           state.busy = false;
-          showError((err && err.message) || '대진표를 불러오지 못했습니다.', '다시 시도', loadBracket);
+          showError((err && err.message) || T.loadFail, T.retry, loadBracket);
         });
     }
 
@@ -403,28 +634,48 @@
       for (var i = 0; i < rounds; i++) {
         pips += '<li class="pip' + (i < state.round ? ' is-done' : (i === state.round ? ' is-now' : '')) + '"></li>';
       }
-      body.innerHTML =
-        '<div class="stage" data-stage>' +
-          '<div class="stage-top">' +
-            '<span class="round-label mono">제 ' + (state.round + 1) + ' / ' + rounds + ' 회</span>' +
-            '<span class="blind-tag">순위 비공개</span>' +
-          '</div>' +
-          '<div class="duel">' +
-            '<button type="button" class="option" data-side="a"><span class="option-key" aria-hidden="true">가</span><span class="option-name"></span></button>' +
-            '<span class="duel-vs" aria-hidden="true">대</span>' +
-            '<button type="button" class="option" data-side="b"><span class="option-key" aria-hidden="true">나</span><span class="option-name"></span></button>' +
-          '</div>' +
-          '<ol class="pips" data-pips aria-hidden="true">' + pips + '</ol>' +
-        '</div>';
-      var btnA = $('.option[data-side="a"]', body);
-      var btnB = $('.option[data-side="b"]', body);
-      $('.option-name', btnA).textContent = a.name;
-      $('.option-name', btnB).textContent = bb.name;
-      btnA.setAttribute('aria-label', '가: ' + a.name + ' 선택');
-      btnB.setAttribute('aria-label', '나: ' + bb.name + ' 선택');
+      body.innerHTML = '';
+      var stage = document.createElement('div');
+      stage.className = 'stage';
+      stage.setAttribute('data-stage', '');
+
+      var top = document.createElement('div');
+      top.className = 'stage-top';
+      var rl = document.createElement('span');
+      rl.className = 'round-label mono';
+      rl.textContent = T.round(state.round + 1, rounds);
+      var bt = document.createElement('span');
+      bt.className = 'blind-tag';
+      bt.textContent = T.blindTag;
+      top.appendChild(rl);
+      top.appendChild(bt);
+
+      var duel = document.createElement('div');
+      duel.className = 'duel';
+      var btnA = buildOption('a', a);
+      var btnB = buildOption('b', bb);
+      var vs = document.createElement('span');
+      vs.className = 'duel-vs';
+      vs.setAttribute('aria-hidden', 'true');
+      vs.textContent = T.vs;
+      duel.appendChild(btnA);
+      duel.appendChild(vs);
+      duel.appendChild(btnB);
+
+      var ol = document.createElement('ol');
+      ol.className = 'pips';
+      ol.setAttribute('data-pips', '');
+      ol.setAttribute('aria-hidden', 'true');
+      ol.innerHTML = pips;
+
+      stage.appendChild(top);
+      stage.appendChild(duel);
+      stage.appendChild(ol);
+      body.appendChild(stage);
+
       btnA.addEventListener('click', function () { choose('a'); });
       btnB.addEventListener('click', function () { choose('b'); });
-      announce('제 ' + (state.round + 1) + ' 회. ' + a.name + ', ' + bb.name + '. 끌리는 쪽을 고르세요.');
+      announce(T.announceRound(state.round + 1, a.name, bb.name));
     }
 
     function choose(side) {
@@ -450,12 +701,12 @@
       btnB.disabled = true;
       var stamp = document.createElement('span');
       stamp.className = 'stage-stamp';
-      stamp.textContent = '기록';
+      stamp.textContent = T.stamp;
       stamp.setAttribute('aria-hidden', 'true');
       stage.appendChild(stamp);
-      announce(picked.name + ' 선택. 기록했습니다.');
+      announce(T.announcePicked(picked.name));
 
-      var delay = reduceMotion() ? 50 : 330;
+      var delay = reduceMotion() ? 50 : 360;
       window.setTimeout(function () {
         if (state.round + 1 >= b.rounds) {
           finish();
@@ -470,12 +721,13 @@
     function finish() {
       state.finished = true;
       state.busy = true;
-      showLoading('판결문을 쓰는 중', 'GenRank.com 실제 순위와 맞춰 보는 중');
+      showLoading(T.judgingTitle, T.judgingSub);
       var payload = {
         category: cfg.category,
         seed: cfg.seed,
         rounds: state.bracket.rounds,
-        picks: state.picks.join('')
+        picks: state.picks.join(''),
+        lang: LANG
       };
       if (cfg.rival && cfg.rival.pick) {
         payload.rival = { pick: cfg.rival.pick, by: cfg.rival.by || '' };
@@ -491,12 +743,12 @@
         .then(function (r) {
           var data = r.data;
           if (!r.res.ok || !data || !data.ok) {
-            throw new Error((data && data.error && data.error.message) || '판정을 계산하지 못했습니다. 잠시 뒤 다시 시도해 주세요.');
+            throw new Error((data && data.error && data.error.message) || T.verdictFail);
           }
           showReceipt(data);
         })
         .catch(function (err) {
-          showError((err && err.message) || '판정을 계산하지 못했습니다.', '다시 판정', function () {
+          showError((err && err.message) || T.verdictFail, T.retryVerdict, function () {
             state.finished = false;
             state.busy = false;
             finish();
@@ -508,19 +760,24 @@
       var v = data.verdict;
       state.active = false;
       root.classList.add('is-finished');
-      if (hint) hint.textContent = '재판이 끝났습니다. 영수증 주소에는 선택이 그대로 담겨 있어 친구에게 보내면 같은 결과가 재현됩니다.';
-      body.innerHTML = '<div class="receipt-slot" data-verdict-slot></div><div data-actions-slot></div>';
+      if (hint) hint.textContent = T.hintFinished;
+      body.innerHTML = '<div class="receipt-slot" data-verdict-slot></div><div data-actions-slot></div><div data-jury-slot></div>';
       var slot = $('[data-verdict-slot]', body);
       slot.dataset.verdict = JSON.stringify(v);
       slot.innerHTML = data.receipt_html;
       var actSlot = $('[data-actions-slot]', body);
       actSlot.innerHTML = data.actions_html || '';
       initReceiptActions(actSlot, v);
+      var jurySlot = $('[data-jury-slot]', body);
+      if (jurySlot && data.jury_html) {
+        jurySlot.innerHTML = data.jury_html;
+        initJury(jurySlot);
+      }
 
       addLog({
         ts: Date.now(),
         category: v.category.key,
-        categoryName: v.category.name_ko,
+        categoryName: v.category.name || v.category.name_ko,
         seed: v.seed,
         rounds: v.rounds,
         picks: v.picks,
@@ -535,10 +792,10 @@
         window.history.replaceState(null, '', v.share.receipt_path);
       } catch (e) { /* file:// or sandboxed */ }
       try {
-        document.title = v.category.name_ko + ' 재판 결과: 내 1위 ' + v.champion.name + ' (GenRank ' + v.champion.rank + '위) · ' + v.verdict.title;
+        document.title = T.docTitle(v.category.name || v.category.name_ko, v.champion.name, v.champion.rank, v.verdict.title);
       } catch (e) { /* ignore */ }
 
-      announce('판결이 끝났습니다. 당신의 1위는 ' + v.champion.name + ', GenRank ' + v.champion.rank + '위. AI 순응도 ' + v.ai_compliance_pct + '퍼센트.');
+      announce(T.announceEnd(v.champion.name, v.champion.rank, v.ai_compliance_pct));
       if (reduceMotion()) {
         try { slot.scrollIntoView({ block: 'start' }); } catch (e) { /* ignore */ }
       } else {
@@ -559,14 +816,22 @@
     }
 
     document.addEventListener('keydown', onKey);
-    if (hint) hint.textContent = origHint;
     loadBracket();
   }
 
   // ----------------------------------------------------------------------- //
-  // thermal receipt -> PNG (canvas, no libraries)
+  // thermal receipt -> PNG (canvas, no libraries; all copy from verdict.labels)
   // ----------------------------------------------------------------------- //
   function saveReceiptPng(v) {
+    var L = v.labels || {};
+    function lbl(key, fallback) { return (L && L[key] != null ? String(L[key]) : fallback); }
+    function fill(key, vals, fallback) {
+      var s = lbl(key, fallback || '');
+      Object.keys(vals || {}).forEach(function (k) {
+        s = s.split('{' + k + '}').join(String(vals[k]));
+      });
+      return s;
+    }
     var S = 2;
     var W = 760;
     var stripX = 56;
@@ -576,6 +841,7 @@
     var x1 = stripX + stripW - padX;
     var cw = x1 - x0;
     var cx = W / 2;
+    var isKo = (v.lang || LANG) === 'ko';
 
     function serif(px, w) { return (w || 800) + ' ' + px + 'px "Noto Serif KR","Noto Serif CJK KR","Nanum Myeongjo","AppleMyungjo","Batang",serif'; }
     function sans(px, w) { return (w || 500) + ' ' + px + 'px "Pretendard","Noto Sans KR","Noto Sans CJK KR","Apple SD Gothic Neo","Malgun Gothic",sans-serif'; }
@@ -644,27 +910,29 @@
         }
         st.y += 22;
       }
-      function box(x, y, w, h, fill, stroke, lw) {
+      function box(x, y, w, h, fillCol, stroke, lw) {
         if (!ctx) return;
-        if (fill) { ctx.fillStyle = fill; ctx.fillRect(x, y, w, h); }
+        if (fillCol) { ctx.fillStyle = fillCol; ctx.fillRect(x, y, w, h); }
         if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = lw || 1; ctx.strokeRect(x, y, w, h); }
       }
 
       // ---- header
-      T('블라인드 결정장애 재판소', cx, st.y, serif(27, 800), C.ink, 'center'); st.y += 32;
-      T('판결 영수증 · BLIND VERDICT RECEIPT', cx, st.y, mono(11.5, 600), C.muted, 'center'); st.y += 22;
+      T(lbl('site', 'Blind Verdict Court'), cx, st.y, serif(27, 800), C.ink, 'center'); st.y += 32;
+      T(lbl('doc', 'VERDICT RECEIPT'), cx, st.y, mono(11.5, 600), C.muted, 'center'); st.y += 22;
       T('NO. ' + v.receipt_no, cx, st.y, mono(13.5, 700), C.ink, 'center'); st.y += 26;
       dash();
 
       // ---- meta
+      var checking = lbl('checking', isKo ? '확인 중' : 'checking');
+      var weekVal = v.category.week_start || checking;
       var meta = [
-        ['카테고리', v.category.name_ko],
-        ['측정 주', (v.category.week_start || '확인 중') + ' 주'],
-        ['방법론', v.category.methodology_version ? 'v' + v.category.methodology_version : '확인 중'],
-        ['대진표', '#' + v.seed + ' · ' + v.rounds + '전 ' + v.rounds + '선'],
-        ['판결 시각', v.issued_at]
+        [lbl('category', 'CATEGORY'), v.category.name || v.category.name_ko],
+        [lbl('week', 'EDITION'), fill('week_value', { v: weekVal }, weekVal)],
+        [lbl('methodology', 'METHODOLOGY'), v.category.methodology_version ? 'v' + v.category.methodology_version : checking],
+        [lbl('bracket', 'BRACKET'), fill('bracket_value', { seed: v.seed, rounds: v.rounds }, '#' + v.seed + ' · ' + v.rounds)],
+        [lbl('issued', 'ISSUED'), v.issued_at]
       ];
-      if (v.by) meta.push(['도전자', v.by]);
+      if (v.by) meta.push([lbl('challenger', 'CHALLENGER'), v.by]);
       meta.forEach(function (row) {
         T(row[0], x0, st.y, sans(14, 500), C.muted, 'left');
         T(String(row[1]), x1, st.y, mono(13.5, 600), C.ink, 'right');
@@ -674,15 +942,19 @@
       dash();
 
       // ---- hero
-      T('당신의 블라인드 1위', cx, st.y, mono(12, 600), C.muted, 'center'); st.y += 14;
+      T(lbl('champion_label', 'YOUR BLIND #1'), cx, st.y, mono(12, 600), C.muted, 'center'); st.y += 14;
       var cpx = fitFont(v.champion.name, serif, 42, 24, cw, 900);
       T(v.champion.name, cx, st.y + cpx, serif(cpx, 900), C.ink, 'center');
       st.y += cpx + 14;
-      var rankLine = v.champion.rank + '위' + (v.category.total ? '  /  전체 ' + v.category.total + '개' : '') + '  ·  점수 ' + v.champion.score;
+      var rankWord = fill('rank', { rank: v.champion.rank }, '#' + v.champion.rank);
+      var totalWord = v.category.total ? fill('of_total', { total: v.category.total }, 'of ' + v.category.total) : '';
+      var scoreWord = fill('score', { score: v.champion.score }, 'score ' + v.champion.score);
+      var rankLine = rankWord + (totalWord ? '  /  ' + totalWord : '') + '  ·  ' + scoreWord;
       T(rankLine, cx, st.y + 20, mono(17, 700), C.ink, 'center'); st.y += 34;
       var mov = v.champion.movement || {};
       var movColor = mov.direction === 'up' ? C.forest : (mov.direction === 'down' ? C.stamp : C.muted);
-      var movTxt = (mov.arrow || '—') + ' ' + (mov.label || '') + (v.champion.previous_rank ? ' (전주 ' + v.champion.previous_rank + '위)' : '');
+      var prevTxt = v.champion.previous_rank ? ' (' + fill('previous_rank', { rank: v.champion.previous_rank }, '#' + v.champion.previous_rank) + ')' : '';
+      var movTxt = (mov.arrow || '—') + ' ' + (mov.label || '') + prevTxt;
       mctx.font = mono(13.5, 700);
       var movW = mctx.measureText(movTxt).width + 22;
       box(cx - movW / 2, st.y, movW, 27, null, movColor, 1.4);
@@ -697,7 +969,7 @@
         ctx.save();
         ctx.translate(cx, st.y + stampH / 2);
         ctx.rotate(-4 * Math.PI / 180);
-        var titleFont = serif(33, 900);
+        var titleFont = serif(isKo ? 33 : 30, 900);
         mctx.font = titleFont;
         var bw = Math.max(mctx.measureText(v.verdict.title).width + 64, 280);
         var bh = 96;
@@ -710,11 +982,11 @@
         ctx.textAlign = 'center';
         ctx.textBaseline = 'alphabetic';
         ctx.font = mono(10.5, 700);
-        ctx.fillText('재 판 완 료', 0, -bh / 2 + 24);
+        ctx.fillText(lbl('stamp_done', isKo ? '재 판 완 료' : 'F I N A L'), 0, -bh / 2 + 24);
         ctx.font = titleFont;
         ctx.fillText(v.verdict.title, 0, 8);
         ctx.font = mono(12.5, 700);
-        ctx.fillText(v.verdict.stamp + ' · AI 순응도 ' + v.ai_compliance_pct + '%', 0, bh / 2 - 13);
+        ctx.fillText(v.verdict.stamp + ' · ' + lbl('compliance', 'AI COMPLIANCE') + ' ' + v.ai_compliance_pct + '%', 0, bh / 2 - 13);
         ctx.restore();
       }
       st.y += stampH + 8;
@@ -726,7 +998,7 @@
       st.y += 10;
 
       // ---- meter
-      var meterLbl = 'AI 순응도 ' + v.ai_compliance_pct + '%  (' + v.concordant + ' / ' + v.rounds + '회 순응)';
+      var meterLbl = lbl('compliance', 'AI COMPLIANCE') + ' ' + fill('compliance_value', { pct: v.ai_compliance_pct, concordant: v.concordant, rounds: v.rounds }, v.ai_compliance_pct + '%');
       T(meterLbl, cx, st.y + 12, sans(14.5, 800), C.ink, 'center'); st.y += 22;
       var pipW = 34, pipH = 10, gap = 5;
       var totalW = v.rounds * pipW + (v.rounds - 1) * gap;
@@ -736,61 +1008,72 @@
         box(px0 + i * (pipW + gap), st.y, pipW, pipH, col, col, 1);
       });
       st.y += pipH + 10;
-      T('순응 = GenRank 순위가 더 높은 쪽을 고름 · 반란 = 더 낮은 쪽을 고름', cx, st.y + 10, sans(11.5, 500), C.muted, 'center'); st.y += 22;
-      T(v.verdict.footnote, cx, st.y + 10, sans(12.5, 600), C.soft, 'center'); st.y += 20;
+      var formulaLines = wrapText(lbl('formula', ''), sans(11.5, 500), cw);
+      formulaLines.forEach(function (ln) { T(ln, cx, st.y + 10, sans(11.5, 500), C.muted, 'center'); st.y += 16; });
+      st.y += 4;
+      var footLines = wrapText(v.verdict.footnote, sans(12.5, 600), cw);
+      footLines.forEach(function (ln) { T(ln, cx, st.y + 10, sans(12.5, 600), C.soft, 'center'); st.y += 18; });
+      st.y += 6;
       dash();
 
       // ---- rounds
-      T('라운드별 판정', x0, st.y + 10, mono(12, 600), C.muted, 'left'); st.y += 18;
+      T(lbl('rounds', 'ROUND BY ROUND'), x0, st.y + 10, mono(12, 600), C.muted, 'left'); st.y += 18;
+      var markW = isKo ? 18 : 30;
+      var pickMark = lbl('picked_mark', isKo ? '택' : 'PICK');
+      var otherMark = lbl('other_mark', isKo ? '대' : 'VS');
       v.rounds_detail.forEach(function (r) {
         var p = r.picked, o = r.other;
         var baseY = st.y + 17;
         T((r.round < 10 ? '0' : '') + r.round, x0, baseY, mono(12, 500), C.muted, 'left');
         // picked mark
-        box(x0 + 24, baseY - 14, 17, 17, C.ink, null);
-        T('택', x0 + 32.5, baseY - 1.5, mono(10, 700), C.receipt, 'center');
+        box(x0 + 24, baseY - 15, markW, 18, C.ink, null);
+        T(pickMark, x0 + 24 + markW / 2, baseY - 1.5, mono(isKo ? 10 : 8.5, 700), C.receipt, 'center');
+        var nameX = x0 + 24 + markW + 8;
         var pfont = sans(14.5, 800);
-        T(p.name, x0 + 47, baseY, pfont, C.ink, 'left');
+        T(p.name, nameX, baseY, pfont, C.ink, 'left');
         mctx.font = pfont;
-        var pw = Math.min(cw - 47, mctx.measureText(p.name).width);
-        T(p.rank + '위', x0 + 54 + pw, baseY, mono(12, 600), C.muted, 'left');
+        var pw = Math.min(cw - (nameX - x0), mctx.measureText(p.name).width);
+        T(fill('rank', { rank: p.rank }, '#' + p.rank), nameX + pw + 7, baseY, mono(12, 600), C.muted, 'left');
         // tag right aligned
-        var tag = r.upset ? ('반란 +' + r.gap) : '순응';
+        var tag = r.upset ? (lbl('upset', 'UPSET') + ' +' + r.gap) : lbl('concord', 'ALIGNED');
         var tcol = r.upset ? C.stamp : C.forest;
         mctx.font = mono(11.5, 700);
         var tw = mctx.measureText(tag).width + 12;
-        box(x1 - tw, baseY - 14, tw, 19, null, tcol, 1.2);
+        box(x1 - tw, baseY - 15, tw, 19, null, tcol, 1.2);
         T(tag, x1 - tw / 2, baseY, mono(11.5, 700), tcol, 'center');
         st.y += 24;
         // other line
         var baseY2 = st.y + 15;
-        box(x0 + 24, baseY2 - 13, 17, 17, null, C.muted, 1);
-        T('대', x0 + 32.5, baseY2 - 1, mono(10, 600), C.muted, 'center');
+        box(x0 + 24, baseY2 - 14, markW, 18, null, C.muted, 1);
+        T(otherMark, x0 + 24 + markW / 2, baseY2 - 1, mono(isKo ? 10 : 8.5, 600), C.muted, 'center');
         var ofont = sans(13.5, 500);
-        T(o.name, x0 + 47, baseY2, ofont, C.soft, 'left');
+        T(o.name, nameX, baseY2, ofont, C.soft, 'left');
         mctx.font = ofont;
-        var ow = Math.min(cw - 47, mctx.measureText(o.name).width);
-        T(o.rank + '위', x0 + 54 + ow, baseY2, mono(11.5, 500), C.muted, 'left');
+        var ow = Math.min(cw - (nameX - x0), mctx.measureText(o.name).width);
+        T(fill('rank', { rank: o.rank }, '#' + o.rank), nameX + ow + 7, baseY2, mono(11.5, 500), C.muted, 'left');
         st.y += 26;
       });
 
       // ---- duel (challenge)
       if (v.duel && v.duel.ok) {
         dash();
-        T('같은 대진표 도전자 대결', x0, st.y + 10, mono(12, 600), C.muted, 'left'); st.y += 20;
+        T(lbl('duel', 'HEAD-TO-HEAD'), x0, st.y + 10, mono(12, 600), C.muted, 'left'); st.y += 20;
         var d = v.duel;
-        T('나: ' + d.me.champion.name + ' (' + d.me.champion.rank + '위 · 순응도 ' + d.me.ai_compliance_pct + '%)', x0, st.y + 12, sans(13.5, 700), C.ink, 'left'); st.y += 22;
-        T('도전자 ' + d.by + ': ' + d.rival.champion.name + ' (' + d.rival.champion.rank + '위 · 순응도 ' + d.rival.ai_compliance_pct + '%)', x0, st.y + 12, sans(13.5, 700), C.ink, 'left'); st.y += 24;
+        var comp = lbl('compliance', 'AI COMPLIANCE');
+        var rw = function (n) { return fill('rank', { rank: n }, '#' + n); };
+        T(lbl('me', 'ME') + ': ' + d.me.champion.name + ' (' + rw(d.me.champion.rank) + ' · ' + comp + ' ' + d.me.ai_compliance_pct + '%)', x0, st.y + 12, sans(13.5, 700), C.ink, 'left'); st.y += 22;
+        T(lbl('rival', 'CHALLENGER') + ' ' + d.by + ': ' + d.rival.champion.name + ' (' + rw(d.rival.champion.rank) + ' · ' + comp + ' ' + d.rival.ai_compliance_pct + '%)', x0, st.y + 12, sans(13.5, 700), C.ink, 'left'); st.y += 24;
         var dlines = wrapText(d.headline + ' — ' + d.detail, sans(12.5, 600), cw);
         dlines.forEach(function (ln) { T(ln, x0, st.y + 11, sans(12.5, 600), d.winner === 'rival' ? C.stamp : C.forest, 'left'); st.y += 20; });
       }
       dash();
 
       // ---- footer
-      T('출처: GenRank.com', cx, st.y + 18, serif(18, 800), C.ink, 'center'); st.y += 26;
-      T('측정 주: ' + (v.category.week_start || '확인 중') + ' 주 · 방법론 v' + (v.category.methodology_version || '—'), cx, st.y + 11, mono(11.5, 500), C.muted, 'center'); st.y += 18;
-      T('www.genrank.com/ko-kr/c/' + v.category.key, cx, st.y + 11, mono(11.5, 500), C.muted, 'center'); st.y += 20;
-      var disc = wrapText('GenRank.com 순위는 AI 서비스 6곳의 답변에서 브랜드 언급을 집계한 결과이며, 이 재판소는 GenRank.com과 별개입니다.', sans(11, 500), cw);
+      T(lbl('source', 'Source: GenRank.com'), cx, st.y + 18, serif(18, 800), C.ink, 'center'); st.y += 26;
+      var weekLine = fill('week_line', { week: v.category.week_start || checking, method: v.category.methodology_version || '—' }, '');
+      T(weekLine, cx, st.y + 11, mono(11.5, 500), C.muted, 'center'); st.y += 18;
+      T(fill('genrank_c', { key: v.category.key }, 'www.genrank.com'), cx, st.y + 11, mono(11.5, 500), C.muted, 'center'); st.y += 20;
+      var disc = wrapText(lbl('disclaimer', ''), sans(11, 500), cw);
       disc.forEach(function (ln) { T(ln, cx, st.y + 10, sans(11, 500), C.muted, 'center'); st.y += 17; });
       st.y += 8;
 
@@ -888,8 +1171,10 @@
 
   // ----------------------------------------------------------------------- //
   function boot() {
+    bindArt(document);
     $$('[data-court]').forEach(initCourt);
     initStaticReceipt();
+    initJury(document);
     initSearch();
     initLog();
   }

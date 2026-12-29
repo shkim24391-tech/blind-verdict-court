@@ -12,9 +12,12 @@ __pycache__/
 data/cache/
 data/categories.json
 data/rankings/
+data/media_cache/
 
 # local dev / verification leftovers
 .probe/
 screenshots/
+screenshots-v2/
+screenshots-v21/
 artifacts/
 *.log

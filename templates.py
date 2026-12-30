@@ -14,7 +14,7 @@ from __future__ import annotations
 import hashlib
 import html
 import json
-from urllib.parse import quote, urlencode
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 
 import court as C
 import i18n
@@ -360,6 +360,49 @@ def _option_html(ent: dict, side: str, lang: str) -> str:
     )
 
 
+def _stake_bar(lang: str = "ko") -> str:
+    """v2.4 Confidence Stake / 판결 베팅 — fast 1-tap toggle right under the duel cards."""
+    en = _lang(lang) == "en"
+    label = "Confidence stake" if en else "판결 베팅"
+    opts = [
+        ("1", "1×", "Normal" if en else "보통", "×1 normal" if en else "×1 보통"),
+        ("2", "2×", "Sure" if en else "확신", "×2 sure" if en else "×2 확신"),
+        ("3", "3×", "All-in" if en else "올인", "×3 all-in" if en else "×3 올인"),
+    ]
+    btns = []
+    for val, mult, sub, aria in opts:
+        on = " is-on" if val == "1" else ""
+        checked = "true" if val == "1" else "false"
+        btns.append(
+            f'<button type="button" class="stake-btn{on}" data-stake="{val}" role="radio" aria-checked="{checked}" aria-label="{_e(aria)}">'
+            f'<strong class="mono">{_e(mult)}</strong><span class="stake-sub">{_e(sub)}</span></button>'
+        )
+    return (
+        f'<div class="stake-bar" data-stake-bar role="radiogroup" aria-label="{_e(label)}">'
+        f'<span class="stake-label mono">{_e(label)}</span>' + "".join(btns) + "</div>"
+    )
+
+
+def _sound_toggle(lang: str = "ko") -> str:
+    en = _lang(lang) == "en"
+    on_l, off_l = ("Sound on", "Sound off") if en else ("소리 켜짐", "소리 꺼짐")
+    aria = "Sound on/off" if en else "소리 켜기/끄기"
+    return (
+        f'<button type="button" class="sound-toggle" data-sound-toggle aria-pressed="true" aria-label="{_e(aria)}" '
+        f'data-on="{_e(on_l)}" data-off="{_e(off_l)}">{_e(on_l)}</button>'
+    )
+
+
+def court_hook(ctx: dict) -> str:
+    """v2.4 compact 1-line opening hook — sits between the masthead and the duel."""
+    lang = _lang(ctx)
+    return (
+        '<p class="court-hook" data-hero-hook>'
+        + _e(_t(lang, "Pick blind — the 6-AI leaderboard prints on your receipt", "순위 없이 고르면 AI 6곳 순위가 영수증으로 나옵니다"))
+        + "</p>"
+    )
+
+
 def render_initial_stage(bracket_public: dict, lang: str = "ko") -> str:
     m0 = bracket_public["matchups"][0]
     rounds = bracket_public["rounds"]
@@ -376,6 +419,7 @@ def render_initial_stage(bracket_public: dict, lang: str = "ko") -> str:
     <span class="duel-vs" aria-hidden="true">{_e(vs_txt)}</span>
     {_option_html(m0['b'], 'b', lang)}
   </div>
+  {_stake_bar(lang)}
   <ol class="pips" data-pips aria-hidden="true">{_pips(rounds, 0, 0)}</ol>
 </div>"""
 
@@ -392,12 +436,17 @@ def court_section(
     bracket_public: dict | None,
     court_error: str | None = None,
     rival: dict | None = None,
+    blind: dict | None = None,
     heading_tag: str = "h1",
     lang: str = "ko",
 ) -> str:
     rival_attr = ""
     if rival:
         rival_attr = ' data-rival="' + _e(json.dumps(rival, ensure_ascii=False, separators=(",", ":"))) + '"'
+    blind_attr = ""
+    if blind:
+        # v2.4 BLIND challenge: the challenger's name is shown, never the picks.
+        blind_attr = ' data-blind-challenge="1" data-blind-name="' + _e(blind.get("fn") or "") + '"'
 
     if bracket_public:
         body = render_initial_stage(bracket_public, lang)
@@ -420,9 +469,12 @@ def court_section(
         "Turn on JavaScript to play the trial. The two names of the first duel are already printed above.",
         "재판을 진행하려면 브라우저의 자바스크립트를 켜 주세요. 첫 대결의 두 이름은 위에 그대로 적혀 있습니다.",
     )
-    return f"""<section class="court" id="court" data-court data-category="{_e(category['key'])}" data-seed="{int(seed)}" data-rounds="{int(rounds)}" data-mode="{_e(mode)}" data-lang="{_e(lang)}"{rival_attr}>
+    return f"""<section class="court" id="court" data-court data-category="{_e(category['key'])}" data-seed="{int(seed)}" data-rounds="{int(rounds)}" data-mode="{_e(mode)}" data-lang="{_e(lang)}"{rival_attr}{blind_attr}>
   <header class="court-head">
-    <p class="kicker">{_e(kicker)}</p>
+    <div class="court-top">
+      <p class="kicker">{_e(kicker)}</p>
+      {_sound_toggle(lang)}
+    </div>
     <{heading_tag} class="court-title">{title_html}</{heading_tag}>
     <p class="court-sub">{sub_html}</p>
   </header>
@@ -475,18 +527,26 @@ def _rounds_html(verdict: dict, lang: str = "ko") -> str:
     rows = []
     for r in verdict["rounds_detail"]:
         p, o = r["picked"], r["other"]
+        stake = int(r.get("stake") or 1)
+        pts = int(r.get("conviction_points") or 0)
         if r["upset"]:
-            tag = f'<span class="tag tag-upset">{_t(lang, "Upset", "반란")} +{r["gap"]}</span>'
+            if stake > 1:
+                tag = f'<span class="tag tag-upset">{_t(lang, "Upset", "반란")} +{r["gap"]}×{stake}={pts}</span>'
+            else:
+                tag = f'<span class="tag tag-upset">{_t(lang, "Upset", "반란")} +{r["gap"]}</span>'
             cls = "round-row is-upset"
         else:
             tag = f'<span class="tag tag-concord">{_t(lang, "Aligned", "순응")}</span>'
+            if stake > 1:
+                tag += f' <span class="tag tag-stake mono">×{stake}</span>'
             cls = "round-row is-concord"
+        stake_attr = f' data-stake="{stake}"'
         pick_mark = _t(lang, "Pick", "택")
         other_mark = _t(lang, "VS", "대")
         rank_txt = lambda n: _t(lang, f"#{n}", f"{n}위")
         aria_g = _t(lang, "on GenRank.com", "GenRank.com에서")
         rows.append(
-            f"""<li class="{cls}">
+            f"""<li class="{cls}"{stake_attr}>
   <span class="round-no mono">{r['round']:02d}</span>
   <div class="round-pair">
     <p class="round-picked"><span class="mark mark-pick" aria-label="{_e(_t(lang, "picked", "고른 쪽"))}">{_e(pick_mark)}</span> <a href="{_e(p['entity_path'])}">{_e(p['name'])}</a> <span class="rank mono">{_e(rank_txt(p['rank']))}</span> <a class="rn-mini" href="{_e(p['genrank_url'])}" target="_blank" rel="noopener" aria-label="{_e(aria_g)} {_e(p['name'])}">GenRank ↗</a></p>
@@ -522,6 +582,152 @@ def _duel_html(duel: dict, lang: str = "ko") -> str:
   </div>
   <p class="duelbox-verdict"><strong>{_e(duel['headline'])}</strong> · {_e(duel['detail'])}</p>
 </section>"""
+
+
+def _reversal_html(rev: dict | None, lang: str = "ko") -> str:
+    """v2.4 dramatic reversal headline on the receipt — grounded in real API numbers."""
+    if not isinstance(rev, dict) or not rev.get("ok"):
+        return ""
+    dramatic = bool(rev.get("dramatic"))
+    cls = "reversal is-dramatic" if dramatic else "reversal"
+    ev = "".join(f"<li>{_e(x)}</li>" for x in (rev.get("evidence") or []))
+    return f'''<section class="{cls}" data-reversal data-kind="{_e(rev.get('kind'))}" aria-label="{_e(_t(lang, "Reversal headline", "역전 헤드라인"))}">
+  <p class="reversal-tag mono">{_t(lang, "REVERSAL HEADLINE · REAL DATA", "역전 헤드라인 · 실제 데이터")}</p>
+  <p class="reversal-headline">{_e(rev.get('headline') or '')}</p>
+  <p class="reversal-sub">{_e(rev.get('sub') or '')}</p>
+  <ul class="reversal-evidence">{ev}</ul>
+</section>'''
+
+
+def _handoff_html(category_key: str, name: str, lang: str = "ko") -> str:
+    """v2.4 map / shopping / search handoff links next to the GenRank source line."""
+    h = C.handoff_links(category_key, name, lang)
+    en = _lang(lang) == "en"
+    kicker = "Check it for real" if en else "실제로 확인하기"
+    kind_word = {
+        "place": ("maps handoff" if en else "지도 연결"),
+        "product": ("shopping handoff" if en else "쇼핑 연결"),
+        "search": ("search handoff" if en else "검색 연결"),
+    }[h["kind"]]
+    links = " · ".join(
+        f'<a class="handoff-link" data-handoff-provider="{_e(l["id"])}" href="{_e(l["url"])}" target="_blank" rel="noopener">{_e(l["label"])} ↗</a>'
+        for l in h["links"]
+    )
+    return (
+        f'<p class="r-handoff" data-handoff="{_e(h["kind"])}">'
+        f'<span class="handoff-kicker mono">{_e(kicker)} · {_e(kind_word)}</span> {links}'
+        f' <span class="handoff-note">{_e(h["note"])}</span></p>'
+    )
+
+
+def _threeway_html(tw: dict | None, lang: str = "ko", *, compact: bool = False, sample: bool = False) -> str:
+    """v2.4 3-way courtroom showdown: 나 vs 친구 vs AI 6곳."""
+    if not isinstance(tw, dict) or not tw.get("ok"):
+        return ""
+    en = _lang(lang) == "en"
+    me, them, ai = tw["me"], tw["rival"], tw.get("ai") or {}
+    name_f = tw.get("by") or ("Friend" if en else "친구")
+    name_me = tw.get("me_name") or ("You" if en else "나")
+    rounds = int(tw.get("rounds") or 0)
+    agree = tw.get("agreement") or {}
+    winner = tw.get("winner")
+    cls = {"me": "tw-win-me", "rival": "tw-win-rival", "draw": "tw-draw"}.get(winner, "tw-draw")
+    rank_txt = lambda n: _t(lang, f"#{n}", f"{n}위")
+    rebeller = tw.get("rebeller_label") or ""
+
+    def ai_meta() -> str:
+        bits = [f'{_t(lang, "GenRank #1", "GenRank 1위")} · {_t(lang, "score", "점수")} {ai.get("score")}']
+        if ai.get("grounded") == "per_model" and ai.get("panel"):
+            bits.append(
+                _t(
+                    lang,
+                    f'{ai.get("backed_for_me")} of {ai.get("panel")} models back my #1 {ai.get("champion_name") or me["champion"]["name"]}',
+                    f'내 1위 {ai.get("champion_name") or me["champion"]["name"]}에게 AI {ai.get("panel")}곳 중 {ai.get("backed_for_me")}곳 지지',
+                )
+            )
+        return " · ".join(bits)
+
+    rounds_html = ""
+    if not compact:
+        rlis = []
+        for i in range(rounds):
+            a = me["rounds"][i]
+            b = them["rounds"][i]
+            same = bool((agree.get("per_round") or [False] * rounds)[i])
+
+            def flag(row: dict) -> str:
+                st = int(row.get("stake") or 1)
+                if row.get("upset"):
+                    return f'<span class="tag tag-upset">{_t(lang, "Upset", "반란")} +{row.get("gap")}' + (f"×{st}" if st > 1 else "") + "</span>"
+                return f'<span class="tag tag-concord">{_t(lang, "Aligned", "순응")}</span>' + (f' <span class="tag tag-stake mono">×{st}</span>' if st > 1 else "")
+
+            rlis.append(
+                f'<li class="tw-round {"is-same" if same else "is-diff"}">'
+                f'<span class="tw-rno mono">{i + 1:02d}</span>'
+                f'<div class="tw-rcell tw-rme"><span class="tw-rwho">{_e(name_me)}</span> <strong>{_e(a["picked"]["name"])}</strong> <span class="mono">{_e(rank_txt(a["picked"]["rank"]))}</span> {flag(a)}</div>'
+                f'<div class="tw-rcell tw-rfriend"><span class="tw-rwho">{_e(name_f)}</span> <strong>{_e(b["picked"]["name"])}</strong> <span class="mono">{_e(rank_txt(b["picked"]["rank"]))}</span> {flag(b)}</div>'
+                f'<span class="tw-same">{_t(lang, "same pick", "같은 선택") if same else _t(lang, "different pick", "다른 선택")}</span>'
+                "</li>"
+            )
+        rounds_html = f'<ol class="tw-rounds" aria-label="{_e(_t(lang, "Round by round, me vs friend", "라운드별 나 vs 친구"))}">{"".join(rlis)}</ol>'
+
+    kicker = _t(lang, "3-WAY REVERSAL COURT · CHALLENGER DUEL · ME vs FRIEND vs 6 AI PANELS", "3자 역전 법정 · 도전자 대결 · 나 vs 친구 vs AI 6곳")
+    if sample:
+        kicker = _t(lang, "3-WAY REVERSAL COURT · CHALLENGER DUEL · SAMPLE (REAL DATA)", "3자 역전 법정 · 도전자 대결 · 샘플 (실제 데이터)")
+    elif compact:
+        pass
+
+    col_friend = _t(lang, "Friend", "친구")
+    col_ai = _t(lang, "6 AI panels", "AI 6곳")
+
+    stats = (
+        '<dl class="tw-stats">'
+        f'<div><dt>{_t(lang, f'Round agreement ({name_me} ↔ {name_f})', f'라운드별 일치율 ({name_me} ↔ {name_f})')}</dt>'
+        f'<dd class="mono">{agree.get("same", 0)}/{rounds} ({agree.get("pct", 0)}%)</dd></div>'
+        f'<div><dt>{_t(lang, "Who rebelled harder against the AI consensus", "누가 더 AI에 반란했나")}</dt>'
+        f'<dd>{_e(rebeller)} <span class="mono">({_t(lang, "upsets", "반란")} {me["upsets"]} : {them["upsets"]})</span></dd></div>'
+        f'<div><dt>{_t(lang, "Stake-weighted conviction score (rebellion)", "확신 베팅 반란 점수")}</dt>'
+        f'<dd class="mono">{_e(name_me)} {me["rebellion_score"]}{_t(lang, " pts", "점")} (×{me["stake_total"]}) · {_e(name_f)} {them["rebellion_score"]}{_t(lang, " pts", "점")} (×{them["stake_total"]})</dd></div>'
+        f'<div><dt>{_t(lang, "AI compliance", "AI 순응도")}</dt>'
+        f'<dd class="mono">{_e(name_me)} {me["ai_compliance_pct"]}% · {_e(name_f)} {them["ai_compliance_pct"]}% · AI #{ai.get("rank", 1)} {_e(ai.get("name") or "")}</dd></div>'
+        '</dl>'
+    )
+
+    rematch = tw.get("rematch_path") or ""
+    cta_label = (
+        _t(lang, "Send a rematch challenge on this bracket →", "같은 대진표로 재대결 도전장 보내기 →")
+        if not sample
+        else _t(lang, "Open this bracket as a friend challenge →", "이 대진표로 친구 도전장 열기 →")
+    )
+    cta = f'<p class="tw-rematch"><a class="btn btn-stamp" data-action="rematch" href="{_e(rematch)}">{_e(cta_label)}</a></p>' if rematch else ""
+
+    return f'''<section class="threeway {cls}{' is-compact' if compact else ''}" data-threeway data-winner="{_e(winner)}" aria-label="{_e(_t(lang, "3-way showdown: me vs friend vs 6 AI panels", "3자 역전 법정: 나 vs 친구 vs AI 6곳"))}">
+  <p class="r-label">{_e(kicker)}</p>
+  <h3 class="threeway-headline">{_e(tw.get('headline') or '')}</h3>
+  <p class="threeway-detail">{_e(tw.get('detail') or '')}</p>
+  <div class="threeway-grid">
+    <div class="tw-side tw-me">
+      <p class="tw-who mono">{_e(name_me)}</p>
+      <p class="tw-name">{_e(me['champion']['name'])}</p>
+      <p class="tw-meta mono">{_e(rank_txt(me['champion']['rank']))} · {_t(lang, "AI compliance", "AI 순응도")} {me['ai_compliance_pct']}% · {_t(lang, "rebellion", "반란")} {me['rebellion_score']}{_t(lang, " pts", "점")}</p>
+    </div>
+    <span class="tw-vs" aria-hidden="true">{_e(_t(lang, "VS", "대"))}</span>
+    <div class="tw-side tw-friend">
+      <p class="tw-who mono">{_e(col_friend)} {_e(name_f)}</p>
+      <p class="tw-name">{_e(them['champion']['name'])}</p>
+      <p class="tw-meta mono">{_e(rank_txt(them['champion']['rank']))} · {_t(lang, "AI compliance", "AI 순응도")} {them['ai_compliance_pct']}% · {_t(lang, "rebellion", "반란")} {them['rebellion_score']}{_t(lang, " pts", "점")}</p>
+    </div>
+    <span class="tw-vs" aria-hidden="true">{_e(_t(lang, "VS", "대"))}</span>
+    <div class="tw-side tw-ai">
+      <p class="tw-who mono">{_e(col_ai)}</p>
+      <p class="tw-name">{_e(ai.get('name') or '')}</p>
+      <p class="tw-meta mono">{_e(ai_meta())}</p>
+    </div>
+  </div>
+  {stats}
+  {rounds_html}
+  {cta}
+</section>'''
 
 
 def render_receipt(verdict: dict, *, base: str = "") -> str:
@@ -586,16 +792,17 @@ def render_receipt(verdict: dict, *, base: str = "") -> str:
     <div class="stamp stamp-{_e(v['tier'])}">
       <span class="stamp-judge">{_t(lang, "Trial closed", "재판 완료")}</span>
       <span class="stamp-title">{_e(v['title'])}</span>
-      <span class="stamp-sub mono">{_e(v['stamp'])} · {_t(lang, "AI compliance", "AI 순응도")} {pct}%</span>
+      <span class="stamp-sub mono">{_e(v['stamp'])} · {_t(lang, "AI compliance", "AI 순응도")} {pct}% · {_t(lang, "rebellion", "반란")} {(verdict.get('conviction') or {}).get('rebellion_score', 0)}{_t(lang, " pts", "점")}</span>
     </div>
     <p class="verdict-comment">{_e(v['comment'])}</p>
     <div class="verdict-meter">
-      <p class="r-label">{_t(lang, "AI compliance", "AI 순응도")} <strong class="mono">{pct}%</strong> <span class="mono">({verdict['concordant']} / {rounds}{_t(lang, " rounds", "회")})</span></p>
+      <p class="r-label">{_t(lang, "AI compliance", "AI 순응도")} <strong class="mono">{pct}%</strong> <span class="mono">({verdict['concordant']} / {rounds}{_t(lang, " rounds", "회")})</span> · {_t(lang, "stake total", "확신 베팅 합계")} <strong class="mono">×{(verdict.get('conviction') or {}).get('stake_total', 1)}</strong></p>
       {_meter(rounds, verdict['rounds_detail'], lang)}
-      <p class="verdict-formula">{_t(lang, "AI compliance = share of rounds where you picked the higher-ranked GenRank.com brand. The other rounds count as upsets against the leaderboard.", "AI 순응도 = 둘 중 GenRank.com 순위가 더 높은 브랜드를 고른 비율. 남은 횟수는 순위표를 거스른 반란으로 셉니다.")}</p>
+      <p class="verdict-formula">{_t(lang, "AI compliance = share of rounds where you picked the higher-ranked GenRank.com brand. The other rounds count as upsets against the leaderboard.", "AI 순응도 = 둘 중 GenRank.com 순위가 더 높은 브랜드를 고른 비율. 남은 횟수는 순위표를 거스른 반란으로 셉니다.")} {_t(lang, "Rebellion score = Σ stake (×1/×2/×3) × rank gap over upset rounds.", "반란 점수 = 반란 라운드의 (순위차 × 베팅 배수 1·2·3) 합계입니다.")}</p>
     </div>
     <p class="verdict-foot">{_e(v['footnote'])}</p>
   </section>
+  {_reversal_html(verdict.get('reversal'), lang)}
   <hr class="dash">
   <section class="receipt-rounds" aria-label="{_e(_t(lang, "Round by round", "라운드별 판정"))}">
     <p class="r-label">{_t(lang, "Round by round", "라운드별 판정")}</p>
@@ -603,10 +810,11 @@ def render_receipt(verdict: dict, *, base: str = "") -> str:
       {_rounds_html(verdict, lang)}
     </ol>
   </section>
-  {_duel_html(verdict.get('duel'), lang)}
+  {_threeway_html(verdict.get('threeway'), lang) or _duel_html(verdict.get('duel'), lang)}
   <hr class="dash">
   <footer class="receipt-foot">
     <p class="receipt-attrib"><strong>{_e(i18n.ATTR[lang])}</strong></p>
+    {_handoff_html(cat['key'], champ['name'], lang)}
     <p class="mono">{_e(week_txt)} · {_e(method_txt)}</p>
     <p><a class="link-arrow" href="{_e(genrank_c)}" target="_blank" rel="noopener">{_e(view_cat)}</a></p>
     <p class="receipt-disclaim">{_e(disclaimer)}</p>
@@ -639,18 +847,21 @@ def _checklist_text(verdict: dict) -> str:
         )
     else:
         backing = _t(lang, "AI jury: aggregate leaderboard only", "AI 배심원: 종합 순위표만 인용")
+    verdict_title = verdict["verdict"]["title"]
+    rebellion = (verdict.get("conviction") or {}).get("rebellion_score", 0)
+    pct = verdict["ai_compliance_pct"]
+    vtitle = verdict_title
     champ_name = champ.get("name") or ""
     rank = champ.get("rank")
-    pct = verdict["ai_compliance_pct"]
-    vtitle = verdict["verdict"]["title"]
     url = champ.get("genrank_url") or ""
+    tag = _t(lang, "Rebellion score", "반란 점수")
     if lang == "en":
         l1 = f"[{cat_name}] 1. My pick: {champ_name} - GenRank #{rank} of {total} (score {score})"
-        l2 = f"2. AI compliance {pct}% - {vtitle} - {backing}"
+        l2 = f"2. AI compliance {pct}% · {tag} {rebellion} pts - {vtitle} - {backing}"
         l3 = f"3. GenRank source: {url}"
     else:
         l1 = f"[{cat_name}] 1. 내가 고른 1위: {champ_name} - GenRank {rank}위/{total}개 (점수 {score})"
-        l2 = f"2. AI 순응도 {pct}% - {vtitle} - {backing}"
+        l2 = f"2. AI 순응도 {pct}% · {tag} {rebellion}점 - {vtitle} - {backing}"
         l3 = f"3. GenRank 원문: {url}"
     return "\n".join([l1, l2, l3])
 
@@ -666,7 +877,9 @@ def render_receipt_actions(verdict: dict, *, base: str = "") -> str:
     top = verdict.get("top_entity") or None
     nxt = verdict.get("next_category") or None
     receipt_abs = base + share["receipt_path"] if base else share["receipt_path"]
-    challenge_base = f"/vs/{quote(cat_key, safe='')}?" + urlencode({"seed": verdict["seed"], "pick": verdict["picks"]})
+    _chal = urlsplit(share["challenge_path"])
+    _cq = [(k, v) for k, v in parse_qsl(_chal.query, keep_blank_values=False) if k != "fn"]
+    challenge_base = _chal.path + "?" + urlencode(_cq)
     name_ph = _t(lang, "e.g. Alex", "예: 성흥")
     checklist = _checklist_text(verdict)
 
@@ -708,6 +921,13 @@ def render_receipt_actions(verdict: dict, *, base: str = "") -> str:
         next_label = _t(lang, f"Play {next_name} →", f"{next_name} 법정으로 →")
     else:
         next_label = _t(lang, "Pick another category →", "다른 카테고리 고르기 →")
+    handoff = C.handoff_links(cat_key, champ_name, lang)
+    handoff_links_html = " · ".join(
+        f'<a class="btn btn-sm handoff-btn" data-handoff-provider="{_e(l["id"])}" href="{_e(l["url"])}" target="_blank" rel="noopener">{_e(l["label"])} ↗</a>'
+        for l in handoff["links"]
+    )
+    ics_href = "/api/reminder.ics?" + urlencode({"cat": cat_key, "name": champ_name, "lang": lang})
+    ics_label = _t(lang, "Download .ics reminder →", "다음 재판 알림(.ics) 받기 →")
 
     return f"""<div class="receipt-actions next-actions" data-actions data-challenge-base="{_e(challenge_base)}">
   <div class="next-head">
@@ -739,6 +959,7 @@ def render_receipt_actions(verdict: dict, *, base: str = "") -> str:
           <a class="btn btn-sm" href="{_e(cat_genrank)}" target="_blank" rel="noopener">{_e(cat_label)}</a>
         </p>
         <p class="next-desc">{_e(compare_note)}</p>
+        <p class="next-handoff" data-handoff="{_e(handoff['kind'])}">{handoff_links_html} <span class="handoff-note">{_e(handoff['note'])}</span></p>
       </div>
     </li>
     <li class="next-item" data-next="4">
@@ -752,7 +973,7 @@ def render_receipt_actions(verdict: dict, *, base: str = "") -> str:
       <span class="next-no mono">05</span>
       <div class="next-body">
         <a class="btn btn-ink" href="{_e(next_path)}">{_e(next_label)}</a>
-        <p class="next-desc"><a class="link-arrow" href="{_e(share['new_bracket_path'])}">{_t(lang, "New bracket on this topic →", "같은 주제 새 대진표 →")}</a> · <a class="link-arrow" href="{_e(receipt_abs)}" data-action="copy-link" data-copy="{_e(receipt_abs)}">{_t(lang, "Copy receipt link", "영수증 링크 복사")}</a> · <a class="link-arrow" href="{_e(C.local_category_path(cat_key))}">{_t(lang, "See the real leaderboard →", "실제 순위표 보기 →")}</a></p>
+        <p class="next-desc"><a class="link-arrow" href="{_e(share['new_bracket_path'])}">{_t(lang, "New bracket on this topic →", "같은 주제 새 대진표 →")}</a> · <a class="link-arrow" href="{_e(receipt_abs)}" data-action="copy-link" data-copy="{_e(receipt_abs)}">{_t(lang, "Copy receipt link", "영수증 링크 복사")}</a> · <a class="link-arrow" href="{_e(C.local_category_path(cat_key))}">{_t(lang, "See the real leaderboard →", "실제 순위표 보기 →")}</a> · <a class="link-arrow" data-action="ics" href="{_e(ics_href)}">{_e(ics_label)}</a></p>
       </div>
     </li>
   </ol>
@@ -1167,6 +1388,90 @@ def render_insights(ctx: dict, ins: dict | None) -> str:
             "이 재판소가 직접 교차 계산했습니다. 각 카드에 근거 수치와 GenRank.com 원문 링크가 붙습니다."
         )
     reload_btn = f'<button type="button" class="btn btn-quiet btn-sm" data-reload>{_t(lang, "Recalculate", "다시 계산")}</button>'
+
+    # ---- 00 · weekly reversal / surge headline (v2.4) --------------------- #
+    weekly = ins.get("weekly_reversal") or None
+    news_html = ""
+    wk = weekly.get("kind") if isinstance(weekly, dict) else None
+    if isinstance(weekly, dict) and weekly.get("ok"):
+        wname = (weekly.get("brand") or {}).get("name") or ""
+        wslug = (weekly.get("brand") or {}).get("slug") or ""
+        wurl = C.genrank_entity_url(wslug, lang) if wslug else genrank_cat
+        up, down = weekly.get("up"), weekly.get("down")
+        prev_w = weekly.get("previous_week") or _t(lang, "last week", "전주")
+        cur_w = weekly.get("week_start") or week or _t(lang, "this week", "이번 주")
+        other_html = ""
+        if wk == "weekly_surge":
+            delta = int(weekly.get("rank_delta") or 0)
+            if en:
+                w_tag = "WEEKLY REVERSAL · BIGGEST SURGE"
+                w_title = f"{wname} surges {delta} places in one week — #{weekly['from_rank']} to #{weekly['to_rank']}"
+                w_big = f"▲{delta}"
+                w_meta = f"week {prev_w} #{weekly['from_rank']} → week {cur_w} #{weekly['to_rank']} · score {_num1((weekly.get('brand') or {}).get('score'))}"
+            else:
+                w_tag = "이번 주 가장 큰 반전 · 최대 급상승"
+                w_title = f"{wname}, 전주 {weekly['from_rank']}위 → 이번 주 {weekly['to_rank']}위 — ▲{delta}계단"
+                w_big = f"▲{delta}"
+                w_meta = f"측정 주 {prev_w} {weekly['from_rank']}위 → {cur_w} {weekly['to_rank']}위 · 점수 {_num1((weekly.get('brand') or {}).get('score'))}"
+            if down:
+                other_html = (
+                    f'<p class="news-other">Biggest drop this week: <strong>{_e(down["name"])}</strong> <span class="mono">#{down["from_rank"]} → #{down["to_rank"]} (▼{abs(int(down["rank_delta"]))})</span></p>'
+                    if en
+                    else f'<p class="news-other">이번 주 가장 큰 하락: <strong>{_e(down["name"])}</strong> <span class="mono">{down["from_rank"]}위 → {down["to_rank"]}위 (▼{abs(int(down["rank_delta"]))}계단)</span></p>'
+                )
+        elif wk == "weekly_drop":
+            delta = abs(int(weekly.get("rank_delta") or 0))
+            if en:
+                w_tag = "WEEKLY REVERSAL · BIGGEST DROP"
+                w_title = f"{wname} plunges {delta} places in one week — #{weekly['from_rank']} to #{weekly['to_rank']}"
+                w_big = f"▼{delta}"
+                w_meta = f"week {prev_w} #{weekly['from_rank']} → week {cur_w} #{weekly['to_rank']} · score {_num1((weekly.get('brand') or {}).get('score'))}"
+            else:
+                w_tag = "이번 주 가장 큰 반전 · 최대 급하강"
+                w_title = f"{wname}, 전주 {weekly['from_rank']}위 → 이번 주 {weekly['to_rank']}위 — ▼{delta}계단"
+                w_big = f"▼{delta}"
+                w_meta = f"측정 주 {prev_w} {weekly['from_rank']}위 → {cur_w} {weekly['to_rank']}위 · 점수 {_num1((weekly.get('brand') or {}).get('score'))}"
+            if up:
+                other_html = (
+                    f'<p class="news-other">Biggest surge this week: <strong>{_e(up["name"])}</strong> <span class="mono">#{up["from_rank"]} → #{up["to_rank"]} (▲{int(up["rank_delta"])})</span></p>'
+                    if en
+                    else f'<p class="news-other">이번 주 가장 큰 상승: <strong>{_e(up["name"])}</strong> <span class="mono">{up["from_rank"]}위 → {up["to_rank"]}위 (▲{int(up["rank_delta"])}계단)</span></p>'
+                )
+        else:  # honest fallback: model rank inversion (no delta field in the API row)
+            gap = weekly.get("gap")
+            if en:
+                w_tag = "MODEL RANK INVERSION · NO DELTA FIELD IN THIS RESPONSE"
+                w_title = f"{wname} — GenRank aggregate #{weekly.get('aggregate_rank')} but a mean rank of {_num1(weekly.get('model_mean_rank'))} whenever the AI models name it"
+                w_big = f"{_num1(gap)}"
+                w_meta = f"gap {_num1(gap)} places · aggregate rank vs mention-weighted model mean rank (edition week {cur_w})"
+            else:
+                w_tag = "모델 순위 역전 · 이 응답에는 previous_rank 델타 필드가 없음"
+                w_title = f"{wname} — GenRank 종합 {weekly.get('aggregate_rank')}위인데, 언급될 때 AI 모델 평균 순위는 {_num1(weekly.get('model_mean_rank'))}위"
+                w_big = f"역전 {_num1(gap)}계단"
+                w_meta = f"격차 {_num1(gap)}계단 · 종합 순위 vs 언급 가중 모델 평균 순위 (측정 주 {cur_w})"
+        if wk == "model_inversion":
+            src_line = (
+                f'<a class="rn-out" href="{_e(wurl)}" target="_blank" rel="noopener">{_t(lang, "GenRank.com source ↗", "GenRank.com 원문 ↗")}</a>'
+            )
+        else:
+            src_line = (
+                f'<a class="rn-out" href="{_e(wurl)}" target="_blank" rel="noopener">{_t(lang, "GenRank.com source ↗", "GenRank.com 원문 ↗")}</a>'
+            )
+        news_html = f'''<article class="discover-news" data-insight="weekly" data-kind="{_e(wk)}">
+  <p class="discover-tag mono">{_e(w_tag)}</p>
+  <h3 class="news-headline">{_e(w_title)}</h3>
+  <p class="news-big mono">{_e(w_big)}</p>
+  <p class="news-meta mono">{_e(w_meta)} · {src_line}</p>
+  {other_html}
+</article>'''
+    else:
+        news_html = f'''<article class="discover-news discover-card-empty" data-insight="weekly" data-kind="none">
+  <p class="discover-tag mono">{_t(lang, "WEEKLY REVERSAL · BIGGEST SURGE / DROP", "이번 주 가장 큰 반전 · 최대 급상승/하락")}</p>
+  <h3 class="news-headline">{_t(lang, "No week-over-week delta or model profile returned yet", "이번 주 순위 변화 데이터를 아직 불러오지 못했습니다")}</h3>
+  <p class="news-meta">{_t(lang, "The ranking response carried no previous_rank delta and no model profile was available, so no reversal number is claimed.", "순위 응답에 previous_rank 델타가 없고 모델별 개요도 없어 반전 수치를 지어내지 않습니다.")}</p>
+  <p class="discover-links">{reload_btn} <a class="rn-out" href="{_e(genrank_cat)}" target="_blank" rel="noopener">{_t(lang, "See it on GenRank.com ↗", "GenRank.com에서 직접 보기 ↗")}</a></p>
+</article>'''
+
     cards = []
 
     # ---- 01 · model divergence ------------------------------------------- #
@@ -1342,6 +1647,7 @@ def render_insights(ctx: dict, ins: dict | None) -> str:
     <h2 class="section-title">{_e(title)}</h2>
     <p class="section-sub">{sub}</p>
   </div>
+  {news_html}
   <div class="discover-grid">
     {''.join(cards)}
   </div>
@@ -1445,6 +1751,38 @@ def render_sample_receipt(ctx: dict, verdict: dict | None, *, active_category_na
 </section>'''
 
 
+def render_sample_showdown(ctx: dict, tw: dict | None) -> str:
+    """v2.4 sample 3-way showdown card — the unique 나 vs 친구 vs AI 6곳 mechanic at a glance."""
+    if not isinstance(tw, dict) or not tw.get("ok"):
+        return ""
+    lang = _lang(ctx)
+    en = lang == "en"
+    if en:
+        kicker = "3-WAY REVERSAL COURT · SAMPLE (REAL DATA)"
+        title = "You vs a friend vs 6 AI panels — who takes the gavel?"
+        sub = (
+            "One blind challenge link is all it takes. Your friend plays the exact same bracket without seeing your picks; "
+            "only after their last pick does the 3-way showdown open: round agreement, who rebelled harder, and whose "
+            "stake-weighted conviction score wins the gavel."
+        )
+    else:
+        kicker = "3자 역전 법정 · 샘플 (실제 데이터)"
+        title = "나 vs 친구 vs AI 6곳 — 법봉은 누구에게?"
+        sub = (
+            "도전장 링크 하나면 됩니다. 친구는 내 선택을 보지 못한 채 같은 대진표를 5번 고르고, 마지막 선택이 끝나는 순간 "
+            "세 사람의 대결이 열립니다: 라운드별 일치율 · 누가 더 반란했는지 · 확신 베팅 반란 점수로 법봉의 주인이 가려집니다."
+        )
+    card = _threeway_html(tw, lang, compact=True, sample=True)
+    return f'''<section class="section sample-showdown" id="sample-showdown" data-sample-showdown>
+  <div class="section-head">
+    <p class="kicker">{_e(kicker)}</p>
+    <h2 class="section-title">{_e(title)}</h2>
+    <p class="section-sub">{_e(sub)}</p>
+  </div>
+  {card}
+</section>'''
+
+
 # --------------------------------------------------------------------------- #
 # HOME
 # --------------------------------------------------------------------------- #
@@ -1461,6 +1799,7 @@ def home_page(
     log_empty: bool = True,
     insights: dict | None = None,
     sample: dict | None = None,
+    sample_showdown: dict | None = None,
     stale: bool = False,
 ) -> str:
     lang = _lang(ctx)
@@ -1601,19 +1940,24 @@ def home_page(
     streak_html = streak_bar(ctx, category_name=cat_name)
     insights_html = render_insights(ctx, insights) if insights else ""
     sample_html = render_sample_receipt(ctx, sample, active_category_name=cat_name) if sample else ""
+    showdown_html = render_sample_showdown(ctx, sample_showdown) if sample_showdown else ""
+    hook_html = court_hook(ctx)
     body = f"""{masthead(ctx, home=True)}
 <main id="main">
   {stale_html}
-  <section class="hero-intro">
+  {hook_html}
+  {court}
+
+  <section class="hero-intro hero-below" id="editorial">
     <p class="hero-when" data-hero-when><span class="hero-when-tag mono">{_e(when_tag)}</span> {_e(when_line)}</p>
     <p class="hero-lead">{_t(lang, "Pick the side that pulls you in. <strong>The AI leaderboard of 6 services</strong> only shows up on the final receipt.", "둘 중 끌리는 쪽만 고르세요. <strong>AI 6곳의 순위표</strong>는 마지막 영수증에서 드러납니다.")}</p>
     <p class="hero-sub">{_t(lang, "After 4–6 blind picks we print how close your taste sits to GenRank.com's real ranks and scores as a <em>verdict receipt</em>. Ranks are never shown during the trial.", "4~6번의 블라인드 선택이 끝나면 GenRank.com의 실제 순위·점수와 내 취향이 얼마나 닿아 있는지 <em>판결 영수증</em>으로 뽑아 드립니다. 순위는 재판 중에 절대 보여 주지 않습니다.")}</p>
     {streak_html}
   </section>
 
-  {court}
-
   {insights_html}
+
+  {showdown_html}
 
   {sample_html}
 
@@ -1696,6 +2040,7 @@ def category_page(
     rounds: int,
     insights: dict | None = None,
     sample: dict | None = None,
+    sample_showdown: dict | None = None,
     stale: bool = False,
 ) -> str:
     lang = _lang(ctx)
@@ -1842,6 +2187,7 @@ def category_page(
     streak_html = streak_bar(ctx, category_name=name) if playable else ""
     insights_html = render_insights(ctx, insights) if (insights and playable) else ""
     sample_html = render_sample_receipt(ctx, sample, active_category_name=name) if sample else ""
+    showdown_html = render_sample_showdown(ctx, sample_showdown) if (sample_showdown and playable) else ""
     body = f"""{masthead(ctx)}
 <main id="main">
   {stale_html}
@@ -1849,6 +2195,7 @@ def category_page(
   {court}
   {streak_html}
   {insights_html}
+  {showdown_html}
   {sample_html}
   {ranking_sec}
   {kids_sec}
@@ -2270,6 +2617,7 @@ def vs_page(
     rounds: int,
     rival: dict | None,
     rival_verdict: dict | None,
+    blind: dict | None = None,
 ) -> str:
     lang = _lang(ctx)
     site = _site(lang)
@@ -2278,20 +2626,35 @@ def vs_page(
     by = (rival or {}).get("by")
     week = (info or {}).get("week_start")
     method = (info or {}).get("methodology_version")
-    path = f"/vs/{quote(key, safe='')}?" + urlencode({k: v for k, v in {"seed": seed, "pick": (rival or {}).get("pick"), "by": by}.items() if v})
     ctx = dict(ctx)
+    if blind:
+        # v2.4 BLIND challenge (?seed=&fp=<token>&fn=<name>): the challenger's picks
+        # must never appear in the HTML, canonical, og:url or any link on this page.
+        fn = (blind.get("fn") or "").strip()[:20]
+        path = f"/vs/{quote(key, safe='')}?seed={seed}" + (f"&rounds={rounds}" if rounds != C.ROUNDS_DEFAULT else "")
+    else:
+        fn = ""
+        path = f"/vs/{quote(key, safe='')}?" + urlencode({k: v for k, v in {"seed": seed, "pick": (rival or {}).get("pick"), "by": by}.items() if v})
     ctx["page_path"] = path
     week_disp = week or _t(lang, "checking", "확인 중")
 
     if lang == "en":
-        if by:
+        if blind:
+            who = fn or "A friend"
+            title = f"{who}'s blind challenge: the same {name} bracket | {site['name']}"
+            desc = f"Bracket #{seed}: {who} finished first, picks hidden. Finish all {rounds} rounds to open the 3-way showdown — you vs {who} vs 6 AI panels."
+        elif by:
             title = f"{by}'s challenge: the same {name} bracket | {site['name']}"
             desc = f"Bracket #{seed}: {by} finished first. Take on the exact same matchups in the same order and compare your #1s."
         else:
             title = f"{name} challenge · same bracket #{seed} | {site['name']}"
             desc = f"Play the same {name} blind trial as a friend on bracket #{seed}: same rivals, same order."
     else:
-        if by:
+        if blind:
+            who = fn or "친구"
+            title = f"{who} 님의 블라인드 도전장: {name} 같은 대진표 | {site['name']}"
+            desc = f"대진표 #{seed}로 {who} 님이 먼저 판결했습니다. 선택은 비공개 — {rounds}라운드를 모두 마치면 나 vs {who} vs AI 6곳 3자 대결이 열립니다."
+        elif by:
             title = f"{by} 님의 도전장: {name} 같은 대진표 도전 | {site['name']}"
             desc = f"대진표 #{seed}로 {by} 님이 먼저 판결했습니다. 똑같은 상대와 순서로 블라인드 재판에 도전하고 두 사람의 1위를 견줘 보세요."
         else:
@@ -2300,7 +2663,22 @@ def vs_page(
 
     rank_txt = lambda n: _t(lang, f"#{n}", f"{n}위")
     rival_html = ""
-    if rival and rival.get("pick") and rival_verdict:
+    if blind:
+        who = fn or _t(lang, "친구", "친구")
+        if lang == "en":
+            line = f"<strong>{_e(who)}</strong> answered this bracket first. Their picks stay sealed until you finish all {rounds} rounds."
+            note = f"Then the 3-way courtroom opens: round agreement, who rebelled harder against the AI consensus, and whose stake-weighted conviction score takes the gavel. (You vs {_e(who)} vs the 6 AI panels.)"
+            bkicker = "A blind challenge has arrived · picks sealed"
+        else:
+            line = f"<strong>{_e(who)}</strong> 님이 이 대진표에 먼저 답했습니다. 선택은 당신이 {rounds}라운드를 모두 마칠 때까지 열리지 않습니다."
+            note = f"끝까지 고르면 3자 역전 법정이 열립니다: 라운드별 일치율, 누가 더 AI에 반란했는지, 확신 베팅 반란 점수로 법봉의 주인이 가려집니다. (나 vs {_e(who)} vs AI 6곳)"
+            bkicker = "블라인드 도전장이 도착했습니다 · 선택 비공개"
+        rival_html = f"""<section class="challenge-card challenge-card-blind" data-blind-card aria-label="{_e(_t(lang, "Blind challenge", "블라인드 도전장"))}">
+  <p class="kicker">{_e(bkicker)}</p>
+  <p class="challenge-line">{line}</p>
+  <p class="challenge-note">{note}</p>
+</section>"""
+    elif rival and rival.get("pick") and rival_verdict:
         rv = rival_verdict["champion"]
         if lang == "en":
             rv_line = f"<strong>{_e(by or 'The first player')}</strong> crowned <strong>{_e(rv['name'])}</strong> as #1 on this bracket."
@@ -2351,7 +2729,8 @@ def vs_page(
         sub_html=sub,
         bracket_public=bracket_public,
         court_error=court_error,
-        rival=rival if rival and rival.get("pick") else None,
+        rival=rival if (rival and rival.get("pick") and not blind) else None,
+        blind=blind,
         heading_tag="h1",
         lang=lang,
     )

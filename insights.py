@@ -112,6 +112,129 @@ def concentration(rows, *, limit: int = 20) -> dict | None:
 
 
 # --------------------------------------------------------------------------- #
+# 0. Weekly reversal / surge headline (v2.4) — week-over-week rank deltas
+# --------------------------------------------------------------------------- #
+def weekly_reversal(rows, *, week_start=None, previous_week=None, profiles=None, lang: str = "ko") -> dict | None:
+    """Biggest week-over-week rank reversal among the real ranking rows.
+
+    Uses the genuine ``previous_rank`` / ``rank`` fields of
+    ``GET /categories/{key}/rankings`` (plus the category's ``previous_week``
+    and ``week_start``). When no row carries a delta field, it honestly falls
+    back to the largest model-vs-aggregate rank inversion computed from the
+    real per-model overviews (``profiles``) — never a fabricated number.
+    """
+    up = None
+    down = None
+    new_entries = []
+    rows_with_delta = 0
+    for r in rows or []:
+        if not isinstance(r, dict):
+            continue
+        rank = r.get("rank")
+        prev = r.get("previous_rank")
+        if not isinstance(rank, int):
+            continue
+        name = r.get("name") or r.get("slug") or ""
+        score = _r2(_num(r.get("score")))
+        if isinstance(prev, int):
+            rows_with_delta += 1
+            delta = prev - rank
+            if delta > 0:
+                cand = {
+                    "slug": r.get("slug"),
+                    "name": name,
+                    "from_rank": prev,
+                    "to_rank": rank,
+                    "rank_delta": delta,
+                    "score": score,
+                    "direction": "up",
+                }
+                if up is None or (delta, score or 0) > (up["rank_delta"], up["score"] or 0):
+                    up = cand
+            elif delta < 0:
+                cand = {
+                    "slug": r.get("slug"),
+                    "name": name,
+                    "from_rank": prev,
+                    "to_rank": rank,
+                    "rank_delta": delta,
+                    "score": score,
+                    "direction": "down",
+                }
+                if down is None or (-delta, score or 0) > (-down["rank_delta"], down["score"] or 0):
+                    down = cand
+        elif prev is None and rank > 1:
+            new_entries.append({"slug": r.get("slug"), "name": name, "rank": rank, "score": score})
+
+    if up or down:
+        if up and (not down or up["rank_delta"] >= abs(down["rank_delta"])):
+            lead = up
+            kind = "weekly_surge"
+        else:
+            lead = down
+            kind = "weekly_drop"
+        return {
+            "ok": True,
+            "kind": kind,
+            "fallback": False,
+            "brand": {"slug": lead["slug"], "name": lead["name"], "score": lead["score"]},
+            "from_rank": lead["from_rank"],
+            "to_rank": lead["to_rank"],
+            "rank_delta": lead["rank_delta"],
+            "week_start": week_start,
+            "previous_week": previous_week,
+            "up": up,
+            "down": down,
+            "new_entries": new_entries[:3],
+            "new_count": len(new_entries),
+            "rows_with_delta": rows_with_delta,
+            "aggregate_rank": None,
+            "model_mean_rank": None,
+            "gap": None,
+        }
+
+    # honest fallback: no rank-delta field in the API response
+    best = None
+    for p in profiles or []:
+        if not isinstance(p, dict):
+            continue
+        ar, mr = p.get("rank"), p.get("mean_rank")
+        if not isinstance(ar, int) or mr is None:
+            continue
+        gap = round(abs(float(mr) - float(ar)), 2)
+        if best is None or gap > best["gap"]:
+            best = {
+                "slug": p.get("slug"),
+                "name": p.get("name") or p.get("slug") or "",
+                "rank": ar,
+                "mean_rank": _r2(mr),
+                "gap": gap,
+                "score": p.get("score"),
+            }
+    if best is not None:
+        return {
+            "ok": True,
+            "kind": "model_inversion",
+            "fallback": True,
+            "brand": {"slug": best["slug"], "name": best["name"], "score": best["score"]},
+            "from_rank": None,
+            "to_rank": None,
+            "rank_delta": None,
+            "week_start": week_start,
+            "previous_week": previous_week,
+            "up": None,
+            "down": None,
+            "new_entries": new_entries[:3],
+            "new_count": len(new_entries),
+            "rows_with_delta": 0,
+            "aggregate_rank": best["rank"],
+            "model_mean_rank": best["mean_rank"],
+            "gap": best["gap"],
+        }
+    return None
+
+
+# --------------------------------------------------------------------------- #
 # Per-entity model profile from GET /entities/{slug}/overview
 # --------------------------------------------------------------------------- #
 def _panel_from_questions(questions) -> list[dict]:
@@ -337,6 +460,13 @@ def build_insights(category_info: dict, models, overviews: dict, *, lang: str = 
     conc = concentration(rows)
     div = divergence(profiles)
     dog = underdog(profiles)
+    weekly = weekly_reversal(
+        rows,
+        week_start=info.get("week_start"),
+        previous_week=info.get("previous_week"),
+        profiles=profiles,
+        lang=lng,
+    )
     compact = [
         {
             "slug": p["slug"],
@@ -370,6 +500,7 @@ def build_insights(category_info: dict, models, overviews: dict, *, lang: str = 
         "concentration": conc,
         "divergence": div,
         "underdog": dog,
+        "weekly_reversal": weekly,
         "source": {
             "name": "GenRank.com",
             "attribution": C.attribution(lng),
@@ -381,6 +512,7 @@ def build_insights(category_info: dict, models, overviews: dict, *, lang: str = 
             "fields": [
                 "rankings[].rank",
                 "rankings[].score",
+                "rankings[].previous_rank",
                 "questions[].models[].trials",
                 "questions[].models[].mentions",
                 "questions[].models[].mean_rank",

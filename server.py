@@ -15,6 +15,8 @@ Run:
 from __future__ import annotations
 
 import argparse
+import datetime as _dt
+import hashlib
 import json
 import os
 import re
@@ -41,7 +43,7 @@ from genrank_client import (
     GenRankUnavailable,
 )
 
-VERSION = "2.3.0"
+VERSION = "2.4.0"
 SERVICE = "blind-verdict-court"
 SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
@@ -392,6 +394,28 @@ class CourtApp:
         now = C.kst_now()
         return keys[now.timetuple().tm_yday % len(keys)]
 
+    # -- v2.4 verdict finalizer: jury + reversal headline + 3-way showdown + handoff
+    def _finalize_verdict(self, lang: str, verdict: dict, info: dict, bracket: dict, rival: dict | None = None, rival_stakes=None) -> dict:
+        """Attach every v2.4 receipt block after C.grade(): jury, reversal, threeway, handoff."""
+        verdict["jury"] = self.ai_jury(lang, verdict, info)
+        verdict["next_category"] = self._next_category(lang, verdict["category"]["key"])
+        verdict["reversal"] = C.build_reversal(verdict, verdict.get("jury"))
+        verdict["handoff"] = C.handoff_links(verdict["category"]["key"], (verdict.get("champion") or {}).get("name") or "", lang)
+        if rival and rival.get("pick"):
+            verdict["threeway"] = C.three_way(
+                bracket,
+                verdict["picks"],
+                rival,
+                info,
+                my_stakes=verdict.get("stakes"),
+                rival_stakes=rival_stakes if rival_stakes is not None else rival.get("stakes"),
+                my_by=verdict.get("by"),
+                rival_by=rival.get("by"),
+                jury=verdict.get("jury"),
+                lang=lang,
+            )
+        return verdict
+
     def sample_verdict(self, lang: str, exclude_key: str | None = None) -> dict | None:
         """A real, complete verdict receipt from another category (never raises).
 
@@ -411,20 +435,23 @@ class CourtApp:
         rounds = C.ROUNDS_DEFAULT
         seed = C.daily_seed(key, date_str)
         picks = "ababa"
+        # v2.4 sample: stake-weighted picks + a deterministic "friend" record so the
+        # sample receipt and the home sample card showcase the 3-way showdown.
+        stakes = "31121"
+        rival = {"pick": "bbaba", "by": ("지민" if lang == "ko" else "Alex"), "stakes": "12131"}
         try:
             cl = self.client_for(lang)
             body = cl.get_category_rankings(key, limit=20)
             info = C.category_info_from_rankings(body, lang)
             bracket = C.build_bracket(info["rows"], key, seed, rounds, lang=lang)
-            verdict = C.grade(bracket, picks, info, lang=lang)
+            verdict = C.grade(bracket, picks, info, rival=rival, lang=lang, stakes=stakes, rival_stakes=rival["stakes"])
         except Exception:  # sample receipt is optional decoration; never break the page
             return None
         verdict["sample"] = True
         try:
-            verdict["jury"] = self.ai_jury(lang, verdict, info)
+            self._finalize_verdict(lang, verdict, info, bracket, rival=rival, rival_stakes=rival["stakes"])
         except Exception:  # pragma: no cover - defensive
             verdict["jury"] = {}
-        verdict["next_category"] = self._next_category(lang, key)
         with self._lock:
             if len(self._samples) >= 32:
                 self._samples.clear()
@@ -549,6 +576,7 @@ class CourtApp:
         if cl.last_stale:
             stale = True
         sample = self.sample_verdict(lang, exclude_key=key)
+        sample_showdown = (sample or {}).get("threeway") if sample else None
 
         ed = cl.cached_edition()
         cat_name = (C.category_name(info, lang) if info else "") or idx.name(item, lang)
@@ -582,6 +610,7 @@ class CourtApp:
             extra_chips=extra,
             insights=insights,
             sample=sample,
+            sample_showdown=sample_showdown,
             stale=stale,
         )
         return html_response(page)
@@ -628,6 +657,7 @@ class CourtApp:
         if cl.last_stale:
             stale = True
         sample = self.sample_verdict(lang, exclude_key=key) if cat["playable"] else None
+        sample_showdown = (sample or {}).get("threeway") if sample else None
         ed = cl.cached_edition()
         week = (info or {}).get("week_start") or ed.get("week_start")
         method = (info or {}).get("methodology_version") or ed.get("methodology_version")
@@ -643,6 +673,7 @@ class CourtApp:
             rounds=rounds,
             insights=insights,
             sample=sample,
+            sample_showdown=sample_showdown,
             stale=stale,
         )
         return html_response(page)
@@ -731,8 +762,17 @@ class CourtApp:
         rounds = C.parse_rounds(query.get("rounds"))
         pick_raw = (query.get("pick") or "").strip().lower()
         by = sanitize_name(query.get("by") or query.get("challenger"))
+        fp_raw = (query.get("fp") or "").strip()
+        fn = sanitize_name(query.get("fn"))
+        blind = None
+        if fp_raw:
+            # v2.4 blind challenge: token holds the challenger's picks (+ stakes).
+            # Decoded here only to validate; NEVER printed into the SSR HTML.
+            dec = C.decode_challenge_token(fp_raw, rounds)
+            if dec is not None:
+                blind = {"fn": fn}
         rival = None
-        if pick_raw:
+        if not blind and pick_raw:
             if len(pick_raw) in (4, 5, 6) and all(ch in "ab" for ch in pick_raw):
                 rounds = len(pick_raw)
                 rival = {"pick": pick_raw, "by": by or ""}
@@ -766,6 +806,7 @@ class CourtApp:
             rounds=bracket["rounds"] if bracket else rounds,
             rival=rival,
             rival_verdict=rival_verdict,
+            blind=blind,
         )
         return html_response(page)
 
@@ -799,21 +840,37 @@ class CourtApp:
             )
         rounds = len(picks)
         by = sanitize_name(query.get("by"))
+        st = (query.get("st") or "").strip()
         vp = (query.get("vp") or "").strip().lower()
         vb = sanitize_name(query.get("vb"))
-        rival = {"pick": vp, "by": vb or None} if (len(vp) == rounds and all(ch in "ab" for ch in vp)) else None
+        vst = (query.get("vst") or "").strip()
+        if vst and not (len(vst) == rounds and all(ch in "123" for ch in vst)):
+            vst = ""
+        rival = (
+            {"pick": vp, "by": vb or None, "stakes": vst or None}
+            if (len(vp) == rounds and all(ch in "ab" for ch in vp))
+            else None
+        )
         try:
             info, bracket = self._load_bracket(lang, key, seed, rounds)
             stale = bool(self.client_for(lang).last_stale)
-            verdict = C.grade(bracket, picks, info, by=by or None, rival=rival, lang=lang)
+            verdict = C.grade(
+                bracket,
+                picks,
+                info,
+                by=by or None,
+                rival=rival,
+                lang=lang,
+                stakes=st or None,
+                rival_stakes=vst or None,
+            )
         except C.BracketError as exc:
             return self.error_page(lang, 422, i18n.L(lang, "Could not build the bracket", "대진표를 만들 수 없습니다"), str(exc), back_href=back, back_label=i18n.L(lang, "Back to this category's court", "이 카테고리 법정으로"))
         except C.PickError as exc:
             return self.error_page(lang, 400, i18n.L(lang, "This receipt address is not valid", "영수증 주소가 올바르지 않습니다"), str(exc), back_href=back, back_label=i18n.L(lang, "Back to this category's court", "이 카테고리 법정으로"))
         except GenRankError as exc:
             return self.client_error_response(exc, api=False, lang=lang)
-        verdict["jury"] = self.ai_jury(lang, verdict, info)
-        verdict["next_category"] = self._next_category(lang, key)
+        verdict = self._finalize_verdict(lang, verdict, info, bracket, rival=rival, rival_stakes=vst or None)
         page = T.receipt_page(ctx=self.ctx(lang, week=verdict["category"].get("week_start"), methodology=verdict["category"].get("methodology_version")), verdict=verdict, stale=stale)
         return html_response(page)
 
@@ -996,20 +1053,34 @@ class CourtApp:
         if isinstance(rival_in, dict) and rival_in.get("pick"):
             rp = str(rival_in.get("pick") or "").strip().lower()
             rb = sanitize_name(rival_in.get("by"), 20)
+            rs = rival_in.get("stakes")
+            if not (isinstance(rs, str) and len(rs) == rounds and all(ch in "123" for ch in rs)):
+                rs = None
             if len(rp) == rounds and all(ch in "ab" for ch in rp):
-                rival = {"pick": rp, "by": rb or None}
+                rival = {"pick": rp, "by": rb or None, "stakes": rs}
+        stakes_in = body.get("stakes")
+        if stakes_in is not None and not isinstance(stakes_in, (str, int)):
+            return error_json(400, "INVALID_PICKS", i18n.L(lang, "The stakes record is not valid.", "배팅 기록이 올바르지 않습니다."))
         by = sanitize_name(body.get("by"), 20)
         try:
             info, bracket = self._load_bracket(lang, key, seed, rounds)
-            verdict = C.grade(bracket, picks_norm, info, by=by or None, rival=rival, lang=lang)
+            verdict = C.grade(
+                bracket,
+                picks_norm,
+                info,
+                by=by or None,
+                rival=rival,
+                lang=lang,
+                stakes=stakes_in,
+                rival_stakes=(rival or {}).get("stakes"),
+            )
         except C.BracketError as exc:
             return error_json(422, "NO_RANKING_DATA", str(exc))
         except C.PickError as exc:
             return error_json(400, "INVALID_PICKS", str(exc))
         except GenRankError as exc:
             return self.client_error_response(exc, api=True, lang=lang)
-        verdict["jury"] = self.ai_jury(lang, verdict, info)
-        verdict["next_category"] = self._next_category(lang, key)
+        verdict = self._finalize_verdict(lang, verdict, info, bracket, rival=rival, rival_stakes=(rival or {}).get("stakes"))
         receipt_html = T.render_receipt(verdict, base=self.base_url)
         actions_html = T.render_receipt_actions(verdict, base=self.base_url)
         jury_html = T.render_ai_jury(verdict)
@@ -1040,6 +1111,72 @@ class CourtApp:
         if ins is None:
             return error_json(503, "INSIGHTS_UNAVAILABLE", i18n.L(lang, "Insights could not be computed right now.", "지금은 분석을 계산할 수 없습니다."))
         return json_response({"ok": True, "insights": ins, "attribution": C.attribution(lang), "source": "GenRank.com"}, headers={"Cache-Control": "public, max-age=60"})
+
+    def api_reminder_ics(self, lang: str, query: dict) -> Response:
+        """GET /api/reminder.ics?cat={key}&name={brand}&lang=xx — tiny RFC 5545 reminder."""
+        cat_key = sanitize_name(query.get("cat"), 80)
+        champ = sanitize_name(query.get("name"), 60)
+        cat_label = cat_key
+        idx = self.try_index(lang)
+        item = idx.by_key.get(cat_key) if (idx and cat_key) else None
+        if item:
+            cat_label = idx.name(item, lang)
+        now = C.kst_now()
+        target = (now + _dt.timedelta(days=1)).replace(hour=20, minute=0, second=0, microsecond=0)
+        fmt = lambda d: d.astimezone(_dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+        def esc(s):
+            return (
+                str(s or "")
+                .replace("\\", "\\\\")
+                .replace(";", "\\;")
+                .replace(",", "\\,")
+                .replace("\r", " ")
+                .replace("\n", " ")
+            )
+
+        if lang == "en":
+            summary = f"Blind Verdict Court — try another {cat_label or 'topic'} trial"
+            desc = f"Reminder: run another blind trial in {cat_label or 'the court'} (last #1: {champ or '—'}). Ranks and scores from GenRank.com."
+        else:
+            summary = f"블라인드 결정장애 재판소 — {cat_label or '다음 재판'} 다시 도전"
+            desc = f"알림: {cat_label or '법정'}에서 블라인드 재판을 한 번 더 해 보세요 (지난 1위: {champ or '—'}). 순위·점수 출처: GenRank.com."
+        page_url = self.base_url + (C.local_category_path(cat_key) if cat_key else "/")
+        uid = hashlib.sha1(f"{cat_key}|{champ}|{target.strftime('%Y%m%d')}".encode("utf-8")).hexdigest()[:16] + "@blind-verdict-court"
+        ics = "\r\n".join(
+            [
+                "BEGIN:VCALENDAR",
+                "VERSION:2.0",
+                "PRODID:-//Blind Verdict Court//v2.4//" + ("EN" if lang == "en" else "KO"),
+                "CALSCALE:GREGORIAN",
+                "METHOD:PUBLISH",
+                "BEGIN:VEVENT",
+                f"UID:{uid}",
+                f"DTSTAMP:{fmt(now)}",
+                f"DTSTART:{fmt(target)}",
+                f"DTEND:{fmt(target + _dt.timedelta(minutes=15))}",
+                f"SUMMARY:{esc(summary)}",
+                f"DESCRIPTION:{esc(desc)}",
+                f"URL:{page_url}",
+                "BEGIN:VALARM",
+                "TRIGGER:-PT10M",
+                "ACTION:DISPLAY",
+                "DESCRIPTION:" + esc(summary),
+                "END:VALARM",
+                "END:VEVENT",
+                "END:VCALENDAR",
+                "",
+            ]
+        )
+        return Response(
+            200,
+            ics.encode("utf-8"),
+            "text/calendar; charset=utf-8",
+            {
+                "Content-Disposition": 'attachment; filename="blind-verdict-reminder.ics"',
+                "Cache-Control": "no-store",
+            },
+        )
 
     # ------------------------------------------------------------------ #
     # media endpoints
@@ -1326,6 +1463,8 @@ class CourtHandler(BaseHTTPRequestHandler):
                 return app.api_bracket(lang, query)
             if path == "/api/media":
                 return app.api_media(lang, query)
+            if path == "/api/reminder.ics":
+                return app.api_reminder_ics(lang, query)
             if path == "/api/verdict":
                 return error_json(405, "METHOD_NOT_ALLOWED", i18n.L(lang, "Call this endpoint with POST.", "POST로 호출해 주세요."))
             return error_json(404, "NOT_FOUND", i18n.L(lang, "No such API path.", "그런 API 경로가 없습니다."))

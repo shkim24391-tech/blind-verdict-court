@@ -1,78 +1,159 @@
-# 🧾 블라인드 결정장애 재판소 (Blind Verdict Court) — v2.3 (점수 폭등 패치 · 데이터 발견 · 다음 할 일 · 상태 화면)
+# 🧾 블라인드 결정장애 재판소 (Blind Verdict Court) — v2.4 (3자 역전 법정 · 판결 베팅 · 주간 반전 헤드라인 · 모바일 첫 화면 대결)
 
-## GenRank.com API v2 — 실제 호출 경로 (코드 위치 · 캐시 · 새 주 갱신)
+> **GenRank.com 개발 트랙 공모전 2027 출품작** — 순위를 가리고 `가` vs `나`만 고르는 블라인드 재판소. v2.4는 **3자 역전 법정(`나 vs 친구 vs AI 6곳`)** · **판결 베팅(1×/2×/3×)** · **역전 헤드라인** · **Web Audio 법봉·고무인 + 진동** · **지도/쇼핑 연결** · **주간 반전 뉴스 헤드라인** · **첫 화면 즉시 대결(390×844·1280×800)** 로 개편했습니다.
+> - **라이브 데모**: <https://blind-verdict-capkp.sprites.app> · **측정 데이터**: GenRank.com API v2 (KO 측정 주 `2026-12-27` / EN `2026-11-29`)
+
+## 한눈에 — v2.4가 다른 참가작과 다른 점 (독창성 요약)
+
+1. **3자 역전 법정 — 나 vs 친구 vs AI 6곳**: 영수증의 도전장은 `/vs/{key}?seed=…&fp=<불투명 토큰>&fn=…`. 친구는 내 선택을 **보지 못한 채**(HTML·canonical·`/api/bracket` 어디에도 선택 비노출) 같은 대진표를 5번 고르고, 마지막 선택이 끝나는 순간 **라운드별 일치율 · 누가 더 AI에 반란했는지 · 확신 베팅 반란 점수**로 법봉의 주인을 가립니다.
+2. **판결 베팅(Confidence Stake)**: 대결 카드 바로 아래 `1× 보통 / 2× 확신 / 3× 올인` 1탭 토글. **반란 점수 = 반란 라운드의 (순위차 × 베팅 배수) 합계**(`court.py::replay/grade`).
+3. **역전 헤드라인**: “AI 1위 푸들을 올인 베팅으로 꺾었습니다 — 치와와(13위)가 1위로 남았습니다 · AI 6곳 중 4곳은 아예 언급하지 못했습니다” — 모두 실제 GenRank API 수치로만 계산(`court.build_reversal`).
+4. **실제 기기 기능**: 외부 오디오 파일 없이 Web Audio API로 합성한 **법봉 두 번 + 고무인 소리**(오실레이터 + 노이즈 버스트), **Vibration API** 진동, `localStorage['blindcourt.sound.v1']`에 저장되는 **소리 켜짐/꺼짐** 토글(첫 사용자 제스처에만 AudioContext 생성 — 자동재생 경고 없음).
+5. **지도·쇼핑·검색 연결**: 카테고리에 따라 네이버 지도/구글 지도(장소) · 네이버 쇼핑/구글 쇼핑(제품) · 네이버/구글 검색(그 외)으로 넘기는 URL 인코딩 링크를 `출처: GenRank.com` 옆에 배치(`court.handoff_links`). 가격·주소를 지어내지 않으며, 캘린더 `.ics` 알림(`/api/reminder.ics`)도 내려받습니다.
+6. **주간 반전 뉴스**: `rankings[].previous_rank` 실제 델타로 “이번 주 가장 큰 반전(급상승/급하강)” 헤드라인 카드(`insights.weekly_reversal`). 델타가 없는 응답(예: 영문 인덱스)은 모델 순위 역전으로 **정직하게 대체**, 아무것도 없으면 빈 카드.
+7. **첫 화면 즉시 대결**: 모바일 390×844 · 데스크톱 1280×800 모두 **한 줄 훅 → `가` vs `나` 카드 → 베팅 바 → 소리 토글**이 첫 화면 안에 들어오고, 히어로 에세이·연속 기록은 대결 아래로 이동했습니다.
+
+## GenRank.com API v2 — 실제 호출 경로 6개 (코드 위치 · 캐시 · 새 주 갱신)
 
 Base URL: `https://www.genrank.com/api/v2` · 인증: 서버 전용 `Authorization: Bearer $GENRANK_API_KEY` (키는 환경변수에서만 읽고 화면·로그·캐시·저장소에 남기지 않음)
 
 | # | 메서드 · 정확한 경로 | 쓰는 곳 (함수) | 캐시 파일 · 재확인 주기 · 코드 위치 |
 | --- | --- | --- | --- |
-| 1 | `GET /categories?language={en\|ko}&limit=1000` | 카테고리 인덱스(검색·대진표·sitemap) → `CourtApp.index()` (`server.py`) | `data/cache/categories_{lang}.json` · 6시간 · ETag/304 — `genrank_client.py::GenRankClient.get_categories` |
-| 2 | `GET /categories/{key}/rankings?language={en\|ko}&limit=20` | 블라인드 대진표 · 실제 TOP 20 · 영수증 채점 · v2.3 인사이트 집중도 → `CourtApp._load_bracket()` / `home()` / `category()` / `api_insights()` | `data/cache/rankings_{key}_{lang}.json` · 30분 + **새 측정 주가 완료되면 즉시** — `GenRankClient.get_category_rankings` → `latest_edition()`(`/runs`)의 `week_start`와 캐시 주가 다르면 `_request(expected_week=…)`가 TTL을 기다리지 않고 재확인 |
-| 3 | `GET /entities/{slug}/overview?language={en\|ko}` | 브랜드 페이지 `/e/{slug}` · 영수증 AI 배심원단 · **v2.3 인사이트 엔진**(모델 분열·숨은 복병) → `CourtApp.entity()` / `ai_jury()` / `category_insights()` | `data/cache/entity_{sha1(slug)[:16]}_{lang}.json` · 30분 · ETag/304 — `GenRankClient.get_entity_overview` |
+| 1 | `GET /categories?language={en\|ko}&limit=1000` | 카테고리 인덱스 → `CourtApp.index()` (`server.py`) | `data/cache/categories_{lang}.json` · 6시간 · ETag/304 — `genrank_client.py::GenRankClient.get_categories` |
+| 2 | `GET /categories/{key}/rankings?language={en\|ko}&limit=20` | 대진표 · TOP 20 · 채점 · 인사이트 · **주간 반전 뉴스(`rankings[].previous_rank`)** → `CourtApp._load_bracket()` / `home()` / `category()` / `api_insights()` | `data/cache/rankings_{key}_{lang}.json` · 30분 + **새 측정 주가 완료되면 즉시** — `GenRankClient.get_category_rankings` → `latest_edition()`(`/runs`)의 `week_start`와 캐시 주가 다르면 `_request(expected_week=…)`가 TTL을 기다리지 않고 재확인 |
+| 3 | `GET /entities/{slug}/overview?language={en\|ko}` | 브랜드 페이지 `/e/{slug}` · AI 배심원단 · 인사이트(모델 분열·숨은 복병) · 역전 헤드라인 문구 → `CourtApp.entity()` / `ai_jury()` / `category_insights()` | `data/cache/entity_{sha1(slug)[:16]}_{lang}.json` · 30분 · ETag/304 — `GenRankClient.get_entity_overview` |
 | 4 | `GET /questions/{slug}/results?language={en\|ko}` | 질문 페이지 `/q/{slug}` (AI 서비스별 답변·인용) | `data/cache/question_{sha1(slug)[:16]}_{lang}.json` · 6시간 — `GenRankClient.get_question_results` |
-| 5 | `GET /runs?language={en\|ko}&weeks={2\|12}` | 최신 **완료** 측정 주 확인 → 주간 갱신 판단 (`ko`=2주, `en`=12주) | `data/cache/runs_{lang}_w{n}.json` · 10분 — `GenRankClient.latest_edition` (호출: `get_category_rankings` 시작부 · `/api/health`) |
-| 6 | `GET /models?language={en\|ko}` | 측정 패널 6곳 · AI 배심원 명단 · 인사이트 모델명 → `CourtApp.model_panel()` / `ai_jury()` / `category_insights()` | `data/cache/models_{lang}.json` · 6시간 — `GenRankClient.get_models` |
+| 5 | `GET /runs?language={en\|ko}&weeks={2\|12}` | 최신 **완료** 측정 주 확인 → 주간 갱신 판단 (`ko`=2주, `en`=12주) | `data/cache/runs_{lang}_w{n}.json` · 10분 — `GenRankClient.latest_edition` |
+| 6 | `GET /models?language={en\|ko}` | 측정 패널 6곳 · AI 배심원 명단 · 3자 대결 AI 열 → `CourtApp.model_panel()` / `ai_jury()` / `category_insights()` | `data/cache/models_{lang}.json` · 6시간 — `GenRankClient.get_models` |
 
-**캐시 · 새 주 갱신 구현 위치**: `genrank_client.py::GenRankClient._request` — 성공 응답을 `ETag`·`week_start`·`checked_at`과 함께 디스크에 저장, 재확인 때 `If-None-Match` → 304면 본문 유지, `expected_week` 불일치 시 즉시 재확인, 429/5xx/네트워크 오류 때 캐시가 있으면 캐시로 대체(`last_stale=True`). 새 주 감지는 `GenRankClient.get_category_rankings` → `latest_edition()`(완료 주만 선택) → `_request(expected_week=week)`.
-**키 보호**: `GENRANK_API_KEY`는 `GenRankClient.__init__`에서 `os.environ`으로만 읽고 `Authorization` 헤더에만 들어갑니다. `/api/health`는 `has_api_key`만 노출하며, 모든 응답·헤더·로그·캐시 메타에 키가 나오지 않습니다(테스트 `test_zz_no_key_leak`).
+**캐시 · ETag · 새 주 자동 갱신 — `genrank_client.py::GenRankClient._request` 원문 발췌**:
 
-## 서버 렌더 라우트 (모두 서버 렌더 HTML + 페이지별 `title` / `description` / `canonical` / OG / Twitter)
+```python
+def _request(self, path, params, *, cache_name, ttl, expected_week=None, allow_stale=True):
+    entry = self._load_entry(cache_name)
+    now = self._now()
+    stale = entry is None or (now - float(entry.get("checked_at") or 0)) > ttl
+    if expected_week and entry is not None:
+        cached_week = entry.get("week_start")
+        if cached_week and cached_week != expected_week:
+            stale = True
+    if not stale:
+        return entry["body"]
+    ...
+    if entry is not None and entry.get("etag"):
+        headers["If-None-Match"] = entry["etag"]
+    ...
+    if status == 304 and entry is not None:
+        entry["checked_at"] = self._now()
+        self._save_entry(cache_name, entry)
+        return entry["body"]
+    ...
+    if status == 429:                     # 429 / 5xx / 네트워크 오류
+        if entry is not None and allow_stale:
+            self.last_stale = True
+            return entry["body"]          # -> templates.stale_banner() [data-stale-banner]
+```
 
-| 경로 | 무엇을 보여 주나 |
+→ 429/5xx/네트워크 오류 때 캐시로 대체(`last_stale=True`)하고 `[data-stale-banner]`로 알립니다. API 키는 `GenRankClient.__init__`에서 `os.environ`으로만 읽고 `Authorization` 헤더에만 들어갑니다(`/api/health`는 `has_api_key`만 노출).
+
+## 서버 렌더 라우트 & 페이지별 메타 (`<title>` / `name="description"` / `property="og:image"`)
+
+| 경로 | `<title>` 패턴 | `<meta name="description">` | `<meta property="og:image">` |
+| --- | --- | --- | --- |
+| `/` · `/?lang=en` | `블라인드 결정장애 재판소 · 고르면 GenRank 순위표가 드러나는 반전 영수증` / `Blind Verdict Court · Pick blind, reveal the GenRank leaderboard on a receipt` | 카테고리 수 + 4~6번 블라인드 선택 → 실제 순위·AI 순응도 영수증 | `/og.png?t=home&k={key}&c={name}&w={week}&m={method}&lang={lang}` |
+| `/c/{key}` · `?seed=` | `{카테고리} 블라인드 재판 — GenRank 순위 반전 영수증 \| …` | 카테고리별 TOP 20 대진표 · 측정 주 · AI 순응도 | `/og.png?t=category&k={key}&c={name}&w=…&m=…&lang=…` |
+| `/e/{slug}` | `{브랜드} GenRank 순위 — {카테고리} {N}위 \| …` | 순위·점수·브랜드 설명 | `/og.png?t=entity&c=…&n=…&r=…&k=…&lang=…` |
+| `/q/{slug}` | `“{질문}” — AI 서비스별 답변 …` | 서비스별 언급 브랜드·인용 출처 | `/og.png?t=question&…&lang=…` |
+| `/vs/{key}` · `?seed=&fp=<token>&fn=`(블라인드 도전장) · 레거시 `?pick=&by=` | `{이름} 님의 블라인드 도전장: {카테고리} 같은 대진표 \| …` | 도전장 안내 — 선택은 5라운드 후 공개 | `/og.png?t=vs&…` |
+| `/r/{key}` · `?seed=&pick=&st=&vp=&vb=&vst=` | `{카테고리} 재판 결과: 내 1위 {브랜드} (GenRank {N}위) · {판정} \| …` | 순응도·반전 헤드라인·측정 주 | `/og.png?t=receipt&k=…&cn=…&c=…&r=…&p=…&vt=…` (`og:type=article`) |
+| `/robots.txt` · `/sitemap.xml` · `/api/reminder.ics` · `/api/health` · `/api/categories` · `/api/bracket` · `/api/verdict` · `/api/insights` · `/api/media` · `/api/card-art.svg` | — (JSON/텍스트) | — | — |
+
+**빈 결과(0행) 처리 — `templates.py::empty_state()` 원문**:
+
+```python
+def empty_state(ctx, *, title, message, back_href=None, back_label=None, retry_label=None):
+    """Helpful empty-result card (0 rows) with a working reload button."""
+    return f\'\'\'<div class="empty-state" role="status" data-empty-state>
+  <p class="empty-state-title">{_e(title)}</p>
+  <p class="empty-state-msg">{_e(message)}</p>
+  <p class="empty-state-actions"><button type="button" class="btn btn-ink" data-reload>{_e(retry)}</button>{back}</p>
+</div>\'\'\'
+```
+
+호출처: `home_page()`(순위 0행 미리보기) · `category_page()`(순위 0행) · `render_insights()`(0행 카드) · 검색 0건(`static/app.js::showEmpty()` → `#cat-results [data-empty-state]`, `전체 카테고리 보기`·`다시 시도`). `[data-reload]` 클릭은 `initGlobalUi()`가 `window.location.reload()`로 처리합니다.
+
+## 디자인 토큰 & 모바일 390×844 배치 명세 (Design tokens & Mobile layout spec)
+
+`static/style.css` 원문 토큰:
+
+```css
+:root {
+  --paper: #F6F2EA;      /* 신문 지면 크림 */
+  --paper-deep: #EDE6D8;
+  --receipt: #FFFEFA;    /* 감열지 */
+  --ink: #171614;
+  --ink-soft: #3A3732;
+  --muted: #5E5A52;
+  --rule: #CFC7B8;
+  --stamp: #C83E2B;      /* 주홍 고무인 */
+  --stamp-wash: #F7E6E1;
+  --forest: #1E3A2F;     /* 숲색 */
+  --pad: clamp(16px, 4vw, 40px);
+}
+```
+
+- **첫 화면 순서 (`/` · `/c/{key}`, 390×844)** — `templates.py::home_page()/category_page()`: ① 마스트헤드 **한 줄**(모바일에서 `.mast-meta`·`.mast-nav`·`.brand-sub` 숨김, `.seal 32px`, `.brand-kor 19px`, EN/KO 토글) → ② 한 줄 훅 `<p class="court-hook" data-hero-hook>` (12.5px, nowrap) → ③ **`[data-court]`**: `.stage-top` → `.duel` 카드 2장 → **`[data-stake-bar]` 1× 보통 · 2× 확신 · 3× 올인** → `.pips` → `.court-hint` → ④ `<section class="hero-intro hero-below">`(여는 순간 문구·연속 기록은 **대결 아래로 이동**) → ⑤ 인사이트(주간 반전 뉴스 + 3카드) → ⑥ 샘플 3자 대결 → ⑦ 샘플 영수증 → …
+- **`@media (max-width: 640px)` 요약**(`static/style.css` v2.4 블록): `.mast-meta { display: none; }` · `.mast-main { flex-wrap: nowrap; padding: 6px 0; gap: 8px; }` · `.brand-sub, .mast-nav { display: none; }` · `.seal { width: 32px; height: 32px; }` · `.court-hook { font-size: 12.5px; line-height: 1.3; white-space: nowrap; }` · `.court { padding: 12px 10px; }` · `.court-title { font-size: 20px; }` · `.stake-btn { min-height: 36px; }` · `.stake-label { display: none; }` · `.threeway-grid { grid-template-columns: minmax(0, 1fr); }` · `.discover-news { grid-template-columns: minmax(0, 1fr); }`.
+- **측정 증거**(Playwright, `scripts/e2e_v24.py` → `screenshots-v24/report.json`): 390×844에서 두 대결 카드 `bottom ≤ 844`, 베팅 바·소리 토글 모두 `bottom ≤ 844`, `document.scrollWidth == window.innerWidth == 390`(가로 넘침 0).
+
+## 화면 자료 (휴대폰 390×844 · 데스크톱 1280×800) — v2.4
+
+| 데스크톱 1280×800 | 휴대폰 390×844 |
 | --- | --- |
-| `/` | 오늘의 법정(날짜별 대표 카테고리 즉시 플레이) · **이 법정만의 발견(인사이트 3종)** · **샘플 판결 영수증(다른 법정 실데이터)** · 대표/추가 법정 칩 · 카테고리 검색 · 이번 주 실제 TOP 20 · 내 판결 기록 · 규칙 |
-| `/c/{key}` | 카테고리 법정(즉시 재판 · `?seed=`로 결정론적 대진표 재현, 예: `/c/animals-dogs?seed=508224` = 말티푸 vs 래브라도 리트리버) · 인사이트 · 다른 법정 샘플 영수증 · 실제 TOP 20 · 하위 카테고리 |
-| `/e/{slug}` | 브랜드 개요: 카테고리별 순위 · 4주 추이 · 동시 언급 브랜드 · 자주 나오는 질문 |
-| `/q/{slug}` | 질문 페이지: AI 서비스별 답변에서 뽑힌 브랜드 순서 · 인용 출처 |
-| `/vs/{key}?seed=…&pick=…&by=…` | 같은 대진표 도전장 페이지 |
-| `/r/{key}?seed=…&pick=…` | 판결 영수증 SSR(공유용 OG · PNG 저장 · 다음에 바로 할 일 · AI 배심원단) |
-| `/robots.txt` · `/sitemap.xml` · `/og.png`(→`/og.svg`) · `/favicon.svg` | 색인 · 동적 OG 카드 · 아이콘 |
-| `/api/health` · `/api/categories` · `/api/bracket` · `/api/verdict` · `/api/insights` · `/api/media` · `/api/card-art.svg` | JSON API — **`/api/insights?category={key}&lang=xx`** 가 v2.3 인사이트(모델 분열·숨은 복병·TOP 3 독점률) JSON을 돌려줍니다 |
+| ![홈 첫 화면 — 한 줄 훅·가 vs 나 대결·베팅 바·소리 토글](docs/screenshots/v24-home-desktop-duel.jpg) | ![홈 모바일 첫 화면 — 대결 카드·1×/2×/3×·소리 토글](docs/screenshots/v24-home-mobile-above-fold.jpg) |
+| ![3자 역전 법정 — 나 vs 친구 vs AI 6곳](docs/screenshots/v24-3way-verdict-desktop.jpg) | ![3자 역전 법정 모바일](docs/screenshots/v24-3way-verdict-mobile.jpg) |
+| ![이번 주 가장 큰 반전 뉴스 카드 + 인사이트 3카드](docs/screenshots/v24-weekly-reversal-desktop.jpg) | ![강아지 법정 모바일 — 말티푸 vs 래브라도 실사진 2/2, 첫 화면](docs/screenshots/v24-dogs-mobile-real-photos.jpg) |
+
+- 증거 스크린샷 전체 + `report.json`(109/109 체크): 로컬 `screenshots-v24/` (git-ignored) — `GENRANK_API_KEY=… python3 scripts/e2e_v24.py` 로 재생성.
+
+---
 
 ## 화면 상태 — 느린 응답 · 빈 결과 · API 오류 + 캐시 대체 (구현 위치)
 
 | 상태 | 화면에서 보이는 것 | 구현 위치 |
 | --- | --- | --- |
 | 로딩 | `법정을 준비하는 중…` + 점 애니메이션 / 판정 중 `판정문을 쓰는 중…` | `static/app.js::initCourt → showLoading()` (`.stage-loading`) |
-| **느린 응답** | 로딩 4초 뒤 “응답이 평소보다 느립니다. 조금 더 기다리거나 다시 시도해 주세요.” + `다시 시도` 버튼 | `static/app.js::fetchJsonTimed()` 의 `SLOW_MS = 4000` → `markSlow()` 가 `[data-slow]`(`.stage-slow`, `[data-slow-retry]`) 공개 · 문구 `I18N.*.slowMsg` · 증거 `screenshots-v23/v23-09-slow-response-state.png` |
-| **타임아웃** | 20초 뒤 요청을 중단하고 “응답이 너무 오래 걸려 요청을 멈췄습니다. 다시 시도해 주세요.” + `다시 시도` | `TIMEOUT_MS = 20000` → `AbortController.abort()` → `.court-error`(`showError`) · 문구 `timeoutMsg` · 증거 `v23-10-timeout-state.png` |
-| **빈 결과 (0행)** | `.empty-state` 카드: 무엇이 비었는지 + `다시 불러오기`(`data-reload`) + 관련 링크 | 서버: `templates.py::empty_state()` (홈 순위 미리보기 · 카테고리 순위 섹션 · 인사이트 카드) · 검색: `static/app.js::showEmpty()` → `#cat-results [data-empty-state]` (`전체 카테고리 보기` · `다시 시도`) · 증거 `v23-11-empty-search-state.png` |
+| **느린 응답** | 로딩 4초 뒤 “응답이 평소보다 느립니다. 조금 더 기다리거나 다시 시도해 주세요.” + `다시 시도` 버튼 | `static/app.js::fetchJsonTimed()` 의 `SLOW_MS = 4000` → `markSlow()` 가 `[data-slow]`(`.stage-slow`, `[data-slow-retry]`) 공개 · 문구 `I18N.*.slowMsg` |
+| **타임아웃** | 20초 뒤 요청을 중단하고 “응답이 너무 오래 걸려 요청을 멈췄습니다. 다시 시도해 주세요.” + `다시 시도` | `TIMEOUT_MS = 20000` → `AbortController.abort()` → `.court-error`(`showError`) · 문구 `timeoutMsg` |
+| **빈 결과 (0행)** | `.empty-state` 카드: 무엇이 비었는지 + `다시 불러오기`(`data-reload`) + 관련 링크 | 서버: `templates.py::empty_state()` (홈 순위 미리보기 · 카테고리 순위 섹션 · 인사이트 카드) · 검색: `static/app.js::showEmpty()` → `#cat-results [data-empty-state]` (`전체 카테고리 보기` · `다시 시도`) |
 | **API 오류** | 400/404/410/429/503 오류 페이지(`noindex`) + `다시 시도`·`카테고리 찾기` 버튼 | `server.py::CourtApp.client_error_response()` → `templates.py::error_page()` |
 | **캐시 대체** | 상단 점선 배너 “캐시 데이터 · GenRank.com API가 지금 응답하지 않아 마지막으로 저장해 둔 캐시 데이터(측정 주 …)를 보여 주고 있습니다.” | `genrank_client.py::_request` 가 `last_stale = True` → `server.py::home() / category() / receipt()` → `templates.py::stale_banner()` (`.notice-stale`, `[data-stale-banner]`) |
 
-## 화면 자료 (휴대폰 390×844 · 데스크톱 1280×800)
-
-| 데스크톱 1280×800 | 휴대폰 390×844 |
-| --- | --- |
-| ![홈 데스크톱 — 여는 순간 문구, 연속 재판 배지, 블라인드 대결](docs/screenshots/v23-home-desktop.jpg) | ![홈 모바일 — 여는 순간 문구, 연속 재판 배지(2일), 블라인드 대결](docs/screenshots/v23-home-mobile.jpg) |
-| ![이 법정만의 발견 · 샘플 영수증 · 다음에 바로 할 일](docs/screenshots/v23-insights-sample-receipt-desktop.jpg) | ![강아지 대결 모바일 — 말티푸 vs 래브라도 리트리버 실사진 2/2](docs/screenshots/v23-dogs-duel-mobile.jpg) |
-
-- 실제 판결 뒤 영수증(다음에 바로 할 일 포함): ![실제 판결 영수증](docs/screenshots/v23-real-receipt-desktop.jpg)
-- 빈 검색 결과 상태 카드: ![빈 검색 결과](docs/screenshots/v23-empty-search-state.jpg)
-- 라이브 데모: <https://blind-verdict-capkp.sprites.app>
-- 전체 증거 스크린샷(필수 4장 + 보너스 + `report.json`, 104/104 체크): 로컬 `screenshots-v23/` (git-ignored) — `GENRANK_API_KEY=… python3 scripts/e2e_v23.py` 로 재생성.
-
-## 페이지별 제목 · 설명 · 공유 그림 · 별도 주소 (route directory)
-
-| 주소 | `<title>` 패턴 | `<meta name="description">` | `og:image` |
-| --- | --- | --- | --- |
-| `/` · `/?lang=en` | `블라인드 결정장애 재판소 · 고르면 GenRank 순위표가 드러나는 반전 영수증` / `Blind Verdict Court · Pick blind, reveal the GenRank leaderboard on a receipt` | 카테고리 수 + 4~6번 블라인드 선택 → 실제 GenRank 순위·AI 순응도 영수증 | `/og.png?t=home&k={key}&c={name}&w={week}&m={method}&lang={lang}` |
-| `/c/{key}` | `{카테고리} 블라인드 재판 — GenRank 순위 반전 영수증 \| …` | 카테고리별 TOP 20 대진표 · 측정 주 · AI 순응도 | `/og.png?t=category&k={key}&c={name}&w=…&m=…&lang=…` |
-| `/e/{slug}` | `{브랜드} GenRank 순위 — {카테고리} {N}위 \| …` | 순위·점수·브랜드 설명 | `/og.png?t=entity&c=…&n=…&r=…&k=…&lang=…` |
-| `/q/{slug}` | `“{질문}” — AI 서비스별 답변 …` | 서비스별 언급 브랜드·인용 출처 | `/og.png?t=question&…&lang=…` |
-| `/r/{key}` · `?seed=&pick=` | `{카테고리} 재판 결과: 내 1위 {브랜드} (GenRank {N}위) · {판정} \| …` | 순응도·판정·측정 주 | `/og.png?t=receipt&k=…&cn=…&c=…&r=…&p=…&vt=…` (`og:type=article`) |
-| `/vs/{key}` · `?seed=&pick=&by=` | `{카테고리} 도전장 …` | 같은 대진표 도전장 | `/og.png?t=vs&…` |
-
-- 모든 페이지 하단 푸터에 길잡이(오늘의 법정 · 이 법정만의 발견 · 카테고리 · 재판 규칙 · 내 판결 기록 · robots.txt · sitemap.xml) 링크를 노출하고, 각 페이지 `<head>`에 페이지 고유 `canonical` · `hreflang=en|ko|x-default` · `og:*` · `twitter:*` 를 넣습니다(`templates.py::page()`, 호출부마다 title/desc/og_q 지정).
-- 순위·점수·질문·인용을 보여 주는 모든 화면과 영수증에 `출처: GenRank.com` + 측정 주 + 방법론 + 해당 `genrank.com/ko-kr/c|e|q` 링크가 붙습니다.
-
 ---
 
-> **GenRank.com 개발 트랙 공모전 2027 출품작** — 둘 중 끌리는 쪽만 고르면, GenRank.com의 실제 AI 종합 순위표와 내 취향이 얼마나 맞는지 **감열지 판결 영수증**으로 판정해 주는 블라인드 1:1 재판소.
+## v2.4 (2026-12-30) — ② 독창성 한 방 “3자 역전 법정” · 판결 베팅 · 주간 반전 뉴스 · 첫 화면 즉시 대결
 
-- **라이브 데모 (Fly.io Sprite)**: <https://blind-verdict-capkp.sprites.app>
-- **한 줄 소개**: 카테고리를 고르고 순위를 모른 채 4~6번 “가 vs 나”를 고르면, 내 1위 브랜드의 실제 GenRank.com 순위·점수·전주 대비 변화와 **AI 순응도 %**, 라운드별 반란 내역이 영수증으로 나옵니다. 그 영수증 아래 **다음에 바로 할 일** 5단계가 붙고, 첫 화면에는 **이 법정만의 발견**(AI 추천 편향·숨은 복병·TOP 3 독점률)과 **샘플 판결 영수증**이 함께 있습니다.
-- **핵심 데이터**: GenRank.com API v2 한국어/영어 인덱스(측정 주 `2026-12-27` 주 / 영문 `2026-11-29` 주)의 실제 순위 응답. 화면의 모든 순위·점수·변동·인사이트는 API 응답에서만 계산하며 코드에 박아 둔 값이 없습니다.
+v2.3 GenRank AI 심사에서 가장 큰 감점(독창성 2.1 · 데이터의 새 쓰임 5.7 · 디자인 5.2 · 사용자와 문제 5.5)을 정면으로 겨냥한 개편입니다.
+
+1. **3자 역전 법정 — 나 vs 친구 vs AI 6곳 (`court.three_way`, `templates._threeway_html`)**
+   - **진짜 1:1 블라인드 도전장**: 영수증의 도전장 링크는 `/vs/{key}?seed=…&fp=<base64url(picks:stakes)>&fs=…&fn=<이름>`. `/vs` 페이지는 `data-blind-challenge="1"`·`data-blind-name`만 노출하고 **선택·토큰·`data-rival`을 HTML/ canonical/`og:url`/`/api/bracket` 어디에도 넣지 않습니다**(`server.py::vs()`는 토큰을 검증만 하고 화면에는 넘기지 않음; `static/app.js`는 5라운드를 모두 마친 뒤에야 `location.search`의 토큰을 읽음).
+   - 친구가 5라운드를 마치면 `/api/verdict`의 `rival {pick, by, stakes}`로 **3자 대결**이 계산돼 영수증에 렌더됩니다: 라운드별 일치율(같은 브랜드를 고른 라운드/전체), 누가 더 AI에 반란했나(업셋 수 → 베팅 가중 업셋), **확신 베팅 반란 점수(Σ 순위차×배수)** 로 법봉의 주인 결정(동점 시 업셋 수 → 베팅 가중 업셋 → 1위 순위). AI 열은 실제 종합 1위 브랜드와 `/models` 6곳의 내 1위 지지 분포(`backed_for_me`)를 보여 줍니다.
+   - **재대결 버튼**: 친구의 영수증은 친구 자신의 선택을 담은 새 블라인드 토큰 링크를 만들어 원래 도전자에게 되돌려 줍니다.
+   - **홈/샘플의 3자 대결 쇼케이스**: `#sample-showdown` 카드 + 샘플 영수증에도 3자 대결이 들어가 처음 방문자도 메커니즘을 바로 봅니다(`CourtApp.sample_verdict`가 샘플 상대 ‘지민/Alex’와의 3자전을 실제 데이터로 계산).
+2. **판결 베팅 (Confidence Stake) — `court.normalize_stakes` / `replay` / `grade`, `app.js::buildStakeBar`**
+   - 카드 바로 아래 1탭 토글 `1× 보통 / 2× 확신 / 3× 올인`(기본 1×). 라운드별 배수가 `stakes` 문자열(`31111`)로 선택과 함께 URL(`st=`, `vst=`, `fs=`)·영수증·반란 점수에 반영됩니다.
+   - 영수증 라운드 행에 `반란 +8×3=24` 같은 가중 점수, 스탬프에 `반란 N점`, 미터에 `확신 베팅 합계 ×7`.
+3. **역전 헤드라인 (`court.build_reversal`)** — 영수증 판정 아래 `[data-reversal]`:
+   - 올인(×3) 업셋이 AI 종합 1위를 꺾으면 `kind="allin_top1"`(“AI 1위 푸들을 올인 베팅으로 꺾었습니다 — 치와와(13위)가 1위로 남았습니다 · AI 6곳 중 4곳은 치와와를 아예 언급하지 못했습니다” — 4곳은 실제 `/models` 패널 집계 `no_mention+no_record`), 그 외 올인 업셋은 `allin_upset`, 일반 업셋 `upset`, 전부 순응이면 `conformist`. per-model 데이터가 없으면 “6곳 중 N곳” 문구를 만들지 않고 집계 수치만 씁니다.
+   - 실데이터 예: 오늘의 법정(수면 용품)에서 ‘가’ 올인 업셋 → “AI가 2위로 본 템퍼를 꺾었습니다. 당신의 1위는 프랑떼 워셔블 메모리폼 경추베개(17위)”。
+4. **실제 기기 기능 (`static/app.js`)**
+   - **Web Audio 합성**: `AudioContext` + `OscillatorNode` + 노이즈 `AudioBufferSource` + `BiquadFilter`로 법봉 더블탭(판결 공개)과 고무인 소리(선택·베팅)를 외부 파일 없이 생성. 컨텍스트는 `pointerdown/touchstart/keydown` 첫 제스처에서만 생성(`off-safe`).
+   - **Vibration API**: 선택 `12ms`, 판결 `[30,40,70]`, 베팅 `8ms`. `localStorage['blindcourt.sound.v1']`로 소리·진동 토글(`[data-sound-toggle]`, 기본 켜짐)을 기억.
+   - **캘린더 `.ics`**: `/api/reminder.ics?cat={key}&name={brand}&lang=xx` — 내일 20:00 KST 15분 VEVENT + 10분 전 VALARM(RFC 5545, CRLF 이스케이프).
+5. **지도·쇼핑·검색 연결 (`court.handoff_links`, `templates._handoff_html`)**: `places-*`·`services-restaurant-brands`→장소(네이버 지도·구글 지도), `products-*`→제품(네이버 쇼핑·구글 쇼핑), 그 외→검색(네이버·구글). HTTPS·허용 호스트만, `quote_plus` 인코딩, 금액·주소 창작 0. 영수증 `출처: GenRank.com` 바로 아래 `[data-handoff]`와 다음 할 일 03단계에 표시.
+6. **주간 반전 뉴스 (`insights.weekly_reversal`)**: `rankings[].previous_rank`와 `previous_week→week_start`로 최대 급상승/급하강을 계산 → `#discovery` 최상단 `[data-insight="weekly"]` 뉴스 카드(브랜드·전주 순위→이번 주 순위·▲/▼ 델타·GenRank 원문 링크·반대 방향 1줄). 실데이터: 수면 용품 `맥스 울트라 소프트폼 이어플러그 26위→11위 (▲15계단)`, 하락 `위드슬립 9위→19위 (▼10계단)`; 영문 응답처럼 델타 필드가 없으면 모델 순위 역전(`kind="model_inversion"`)으로 대체, 아무것도 없으면 빈 카드(`data-kind="none"`). 기존 분열·복병·쏠림 3카드는 그대로 아래에 유지.
+7. **첫 화면 즉시 대결 (Above-the-Fold)**: `/`와 `/c/{key}`에서 `[data-hero-hook]` → `[data-court]`가 먼저 오고 `.hero-intro.hero-below`(여는 순간 문구·연속 기록)는 대결 아래로 이동. 마스트헤드·법정 여백·카드 높이를 줄여 1280×800·390×844 첫 화면에 **카드 2장 + 베팅 바 + 소리 토글**이 모두 들어옵니다. `@media (max-width: 640px)`에서 마스트헤드를 한 줄로 압축.
+8. **검증**: 단위 테스트 `tests/test_v24.py` 신규 33개 포함 총 **213개** · 실서버 Playwright E2E `scripts/e2e_v24.py` **109/109** (친구 블라인드 도전→3자 대결 독립 재계산 검증, Web Audio/Vibration 호출 집계, 지도/쇼핑 링크, 모바일 첫 화면 기하 검증) · `docs/screenshots/v24-*.jpg` 6장(<200KB).
 
 ---
 

@@ -312,7 +312,7 @@ class AppHarness(unittest.TestCase):
             "영수증 PNG 저장",
             "영수증 링크 복사",
             "같은 대진표로 도전장 보내기",
-            f"/vs/places-cafes?seed={seed}&amp;pick={picks}",
+            f"/vs/places-cafes?seed={seed}&amp;fp={C.encode_challenge_token(picks, '11111')}",
             "https://www.genrank.com/ko-kr/c/places-cafes",
             "https://www.genrank.com/ko-kr/e/",
             "t=receipt",
@@ -429,7 +429,8 @@ class AppHarness(unittest.TestCase):
         self.assertIn("출처: GenRank.com", d["receipt_html"])
         self.assertIn(expected["champion"]["name"], d["receipt_html"])
         self.assertIn('data-action="save-png"', d["actions_html"])
-        self.assertIn("/vs/places-cafes?seed=123456&amp;pick=ababa", d["actions_html"])
+        self.assertIn(f"/vs/places-cafes?seed=123456&amp;fp={C.encode_challenge_token('ababa', '11111')}", d["actions_html"])
+        self.assertNotIn("/vs/places-cafes?seed=123456&amp;pick=", d["actions_html"])
 
     def test_rounds_4_and_6_flow(self):
         # 6-round bracket + verdict + SSR receipt

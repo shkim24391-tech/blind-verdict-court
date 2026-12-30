@@ -58,7 +58,12 @@
       shareText: 'Can you beat my blind pick on this exact bracket?',
       streakToday: 'done today',
       streakPending: 'not played today yet',
-      reload: 'Reload'
+      reload: 'Reload',
+      stakeGroup: 'Confidence stake',
+      stakeNormal: 'Normal', stakeSure: 'Sure', stakeAllin: 'All-in',
+      soundAria: 'Sound on/off',
+      announceStake: function (n) { return 'Confidence stake ' + n + 'x.'; },
+      blindNote: 'Blind challenge — picks open after your last choice.'
     },
     ko: {
       round: function (n, total) { return '제 ' + n + ' / ' + total + ' 회'; },
@@ -111,7 +116,12 @@
       shareText: '이 대진표에서 내 블라인드 선택을 이길 수 있나요?',
       streakToday: '오늘 재판 완료',
       streakPending: '오늘 아직 재판 전',
-      reload: '다시 불러오기'
+      reload: '다시 불러오기',
+      stakeGroup: '판결 베팅',
+      stakeNormal: '보통', stakeSure: '확신', stakeAllin: '올인',
+      soundAria: '소리 켜기/끄기',
+      announceStake: function (n) { return '베팅 ×' + n + '.'; },
+      blindNote: '블라인드 도전장 — 선택은 마지막 선택 뒤에 열립니다.'
     }
   };
   var T = I18N[LANG] || I18N.en;
@@ -141,6 +151,133 @@
     try { return window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (e) { return false; }
   }
   function safeJson(raw) { try { return JSON.parse(raw); } catch (e) { return null; } }
+
+  // ----------------------------------------------------------------------- //
+  // v2.4 — Web Audio gavel & rubber-stamp synthesizer (ZERO audio files) +
+  // Vibration API haptics. Off-safe: the AudioContext is only created from a
+  // real user gesture (pointerdown / keydown), so no autoplay warnings.
+  // ----------------------------------------------------------------------- //
+  var SOUND_KEY = 'blindcourt.sound.v1';
+  var audioStats = { gavel: 0, stamp: 0, vibrate: 0 };
+  var sfx = (function () {
+    var ctx = null;
+    var unlocked = false;
+    function enabled() {
+      try { return localStorage.getItem(SOUND_KEY) !== 'off'; } catch (e) { return true; }
+    }
+    function ensure() {
+      if (ctx) return ctx;
+      try {
+        var AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return null;
+        ctx = new AC();
+        unlocked = true;
+        try { if (ctx.state === 'suspended' && ctx.resume) ctx.resume(); } catch (e2) { /* ignore */ }
+      } catch (e) { ctx = null; }
+      return ctx;
+    }
+    function unlock() { if (enabled()) ensure(); }
+    function noiseBurst(c, t, dur, gainVal, freq) {
+      var len = Math.max(1, Math.floor(c.sampleRate * dur));
+      var buf = c.createBuffer(1, len, c.sampleRate);
+      var data = buf.getChannelData(0);
+      for (var i = 0; i < len; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / len);
+      var src = c.createBufferSource();
+      src.buffer = buf;
+      var bp = c.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = freq || 1400;
+      bp.Q.value = 0.9;
+      var g = c.createGain();
+      g.gain.setValueAtTime(gainVal, t);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      src.connect(bp); bp.connect(g); g.connect(c.destination);
+      src.start(t); src.stop(t + dur + 0.02);
+    }
+    function knock(c, t, f0, f1, dur, gainVal) {
+      var o = c.createOscillator();
+      var g = c.createGain();
+      o.type = 'sine';
+      o.frequency.setValueAtTime(f0, t);
+      o.frequency.exponentialRampToValueAtTime(f1, t + dur);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(gainVal, t + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      o.connect(g); g.connect(c.destination);
+      o.start(t); o.stop(t + dur + 0.02);
+    }
+    function stamp() {
+      audioStats.stamp += 1;
+      if (!enabled()) return;
+      try {
+        var c = ensure(); if (!c) return;
+        var t = c.currentTime + 0.01;
+        knock(c, t, 170, 62, 0.11, 0.16);
+        noiseBurst(c, t, 0.06, 0.09, 1900);
+      } catch (e) { /* safe */ }
+    }
+    function gavel() {
+      audioStats.gavel += 1;
+      if (!enabled()) return;
+      try {
+        var c = ensure(); if (!c) return;
+        var t = c.currentTime + 0.01;
+        knock(c, t, 190, 70, 0.14, 0.22);
+        noiseBurst(c, t, 0.05, 0.12, 1200);
+        var t2 = t + 0.19;
+        knock(c, t2, 165, 58, 0.2, 0.26);
+        noiseBurst(c, t2, 0.07, 0.14, 1000);
+      } catch (e) { /* safe */ }
+    }
+    function vibrate(pattern) {
+      audioStats.vibrate += 1;
+      if (!enabled()) return;
+      try { if (navigator.vibrate) navigator.vibrate(pattern || 12); } catch (e) { /* safe */ }
+    }
+    return {
+      enabled: enabled,
+      setEnabled: function (on) {
+        try { localStorage.setItem(SOUND_KEY, on ? 'on' : 'off'); } catch (e) { /* private */ }
+        syncSoundToggle();
+        if (on) stamp();
+      },
+      unlock: unlock,
+      stamp: stamp,
+      gavel: gavel,
+      vibrate: vibrate,
+      isUnlocked: function () { return unlocked; }
+    };
+  })();
+
+  function syncSoundToggle() {
+    $$('[data-sound-toggle]').forEach(function (btn) {
+      var on = sfx.enabled();
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+      btn.textContent = on ? (btn.dataset.on || 'Sound on') : (btn.dataset.off || 'Sound off');
+      btn.classList.toggle('is-off', !on);
+    });
+  }
+
+  // v2.4 blind challenge token (?fp=base64url('<picks>:<stakes>')) — decoded ONLY
+  // when the friend finishes all rounds (never shown during play).
+  function decodeChallengeToken(tok) {
+    if (!tok) return null;
+    try {
+      var t = String(tok).trim();
+      if (/^[abAB]{4,6}(:[123]{4,6})?$/.test(t)) {
+        var parts = t.toLowerCase().split(':');
+        return { pick: parts[0], stakes: parts[1] || new Array(parts[0].length + 1).join('1') };
+      }
+      var b64 = t.replace(/-/g, '+').replace(/_/g, '/');
+      while (b64.length % 4) b64 += '=';
+      var raw = window.atob(b64);
+      var seg = raw.split(':');
+      var p = (seg[0] || '').trim().toLowerCase();
+      if (!/^[ab]{4,6}$/.test(p)) return null;
+      var okSt = seg[1] && new RegExp('^[123]{' + p.length + '}$').test(seg[1]);
+      return { pick: p, stakes: okSt ? seg[1] : new Array(p.length + 1).join('1') };
+    } catch (e) { return null; }
+  }
 
   // ----------------------------------------------------------------------- //
   // image cards: every card image falls back to its editorial SVG poster
@@ -536,7 +673,8 @@
     function withBy(path) {
       var name = ((nameInput && nameInput.value) || '').trim().slice(0, 20);
       if (!name) return path;
-      return path + '&by=' + encodeURIComponent(name);
+      if (path.indexOf('fn=') >= 0) return path;
+      return path + '&fn=' + encodeURIComponent(name);
     }
 
     if (nameInput) {
@@ -723,13 +861,68 @@
       seed: Number(root.dataset.seed) || 0,
       rounds: Number(root.dataset.rounds) || 5,
       mode: root.dataset.mode || 'category',
-      rival: root.dataset.rival ? safeJson(root.dataset.rival) : null
+      rival: root.dataset.rival ? safeJson(root.dataset.rival) : null,
+      blind: root.dataset.blindChallenge === '1',
+      blindName: root.dataset.blindName || ''
     };
     var body = $('[data-court-body]', root);
     var announcer = $('[data-announcer]', root);
     var hint = $('.court-hint', root);
-    var state = { bracket: null, round: 0, picks: [], champion: null, busy: false, finished: false, active: true };
+    var state = { bracket: null, round: 0, picks: [], stakes: [], stake: 1, champion: null, busy: false, finished: false, active: true };
     bindArt(root);
+
+    // v2.4 stake bar — 1× 보통 / 2× 확신 / 3× 올인 (right under the duel cards)
+    function setStake(level) {
+      if (!(level >= 1 && level <= 3)) return;
+      state.stake = level;
+      $$('.stake-btn', root).forEach(function (b) {
+        var on = Number(b.dataset.stake) === level;
+        b.classList.toggle('is-on', on);
+        b.setAttribute('aria-checked', on ? 'true' : 'false');
+      });
+      sfx.stamp();
+      sfx.vibrate(8);
+      announce(T.announceStake(level));
+    }
+
+    function buildStakeBar() {
+      var wrap = document.createElement('div');
+      wrap.className = 'stake-bar';
+      wrap.setAttribute('data-stake-bar', '');
+      wrap.setAttribute('role', 'radiogroup');
+      wrap.setAttribute('aria-label', T.stakeGroup);
+      var lab = document.createElement('span');
+      lab.className = 'stake-label mono';
+      lab.textContent = T.stakeGroup;
+      wrap.appendChild(lab);
+      [['1', '1×', T.stakeNormal], ['2', '2×', T.stakeSure], ['3', '3×', T.stakeAllin]].forEach(function (o) {
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'stake-btn' + (String(state.stake) === o[0] ? ' is-on' : '');
+        b.setAttribute('data-stake', o[0]);
+        b.setAttribute('role', 'radio');
+        b.setAttribute('aria-checked', String(state.stake) === o[0] ? 'true' : 'false');
+        b.setAttribute('aria-label', '×' + o[0] + ' ' + o[2]);
+        var strong = document.createElement('strong');
+        strong.className = 'mono';
+        strong.textContent = o[1];
+        var sub = document.createElement('span');
+        sub.className = 'stake-sub';
+        sub.textContent = o[2];
+        b.appendChild(strong);
+        b.appendChild(sub);
+        wrap.appendChild(b);
+      });
+      return wrap;
+    }
+
+    root.addEventListener('click', function (ev) {
+      var sb = ev.target.closest ? ev.target.closest('[data-stake]') : null;
+      if (!sb || !root.contains(sb)) return;
+      if (state.busy || state.finished) return;
+      ev.preventDefault();
+      setStake(Number(sb.dataset.stake));
+    });
 
     function announce(text) {
       if (!announcer) return;
@@ -859,6 +1052,8 @@
           state.bracket = data.bracket;
           state.round = 0;
           state.picks = [];
+          state.stakes = [];
+          state.stake = 1;
           state.champion = null;
           state.finished = false;
           state.busy = false;
@@ -918,11 +1113,13 @@
 
       stage.appendChild(top);
       stage.appendChild(duel);
+      stage.appendChild(buildStakeBar());
       stage.appendChild(ol);
       body.appendChild(stage);
 
       btnA.addEventListener('click', function () { choose('a'); });
       btnB.addEventListener('click', function () { choose('b'); });
+      if (state.round === 0 && sfx.isUnlocked()) sfx.gavel();
       announce(T.announceRound(state.round + 1, a.name, bb.name));
     }
 
@@ -935,7 +1132,10 @@
       var bb = state.round === 0 ? m.b : m.challenger;
       var picked = side === 'a' ? a : bb;
       state.picks.push(side);
+      state.stakes.push(String(state.stake));
       state.champion = picked;
+      sfx.stamp();
+      sfx.vibrate(12);
 
       var stage = $('.stage', body);
       var btnA = $('.option[data-side="a"]', body);
@@ -976,10 +1176,21 @@
         seed: cfg.seed,
         rounds: state.bracket.rounds,
         picks: state.picks.join(''),
+        stakes: state.stakes.join(''),
         lang: LANG
       };
       if (cfg.rival && cfg.rival.pick) {
         payload.rival = { pick: cfg.rival.pick, by: cfg.rival.by || '' };
+      } else if (cfg.blind) {
+        // Blind challenge: the challenger's token is only read here, after all rounds.
+        try {
+          var qs = new URLSearchParams(location.search);
+          var dec = decodeChallengeToken(qs.get('fp') || '');
+          var fn = (qs.get('fn') || cfg.blindName || '').trim().slice(0, 20);
+          if (dec && dec.pick.length === state.bracket.rounds) {
+            payload.rival = { pick: dec.pick, by: fn, stakes: dec.stakes };
+          }
+        } catch (e) { /* ignore */ }
       }
       fetchJsonTimed('/api/verdict', {
         method: 'POST',
@@ -1043,6 +1254,8 @@
       try {
         window.history.replaceState(null, '', v.share.receipt_path);
       } catch (e) { /* file:// or sandboxed */ }
+      sfx.gavel();
+      sfx.vibrate([30, 40, 70]);
       try {
         document.title = T.docTitle(v.category.name || v.category.name_ko, v.champion.name, v.champion.rank, v.verdict.title);
       } catch (e) { /* ignore */ }
@@ -1287,7 +1500,8 @@
         var pw = Math.min(cw - (nameX - x0), mctx.measureText(p.name).width);
         T(fill('rank', { rank: p.rank }, '#' + p.rank), nameX + pw + 7, baseY, mono(12, 600), C.muted, 'left');
         // tag right aligned
-        var tag = r.upset ? (lbl('upset', 'UPSET') + ' +' + r.gap) : lbl('concord', 'ALIGNED');
+        var stk = Number(r.stake || 1);
+        var tag = (r.upset ? (lbl('upset', 'UPSET') + ' +' + r.gap) : lbl('concord', 'ALIGNED')) + (stk > 1 ? ' ×' + stk : '');
         var tcol = r.upset ? C.stamp : C.forest;
         mctx.font = mono(11.5, 700);
         var tw = mctx.measureText(tag).width + 12;
@@ -1430,6 +1644,17 @@
       ev.preventDefault();
       window.location.reload();
     });
+    // v2.4 sound toggle (persisted in localStorage['blindcourt.sound.v1'])
+    syncSoundToggle();
+    document.addEventListener('click', function (ev) {
+      var t = ev.target.closest ? ev.target.closest('[data-sound-toggle]') : null;
+      if (!t) return;
+      ev.preventDefault();
+      sfx.setEnabled(!sfx.enabled());
+    });
+    ['pointerdown', 'touchstart', 'keydown'].forEach(function (evt) {
+      document.addEventListener(evt, function () { sfx.unlock(); }, { once: true, passive: true });
+    });
   }
 
   function boot() {
@@ -1450,7 +1675,11 @@
     renderStreak: renderStreak,
     getStreakState: getStreakState,
     dateStr: dateStr,
-    STREAK_KEY: STREAK_KEY
+    STREAK_KEY: STREAK_KEY,
+    SOUND_KEY: SOUND_KEY,
+    audioStats: audioStats,
+    sfx: sfx,
+    decodeChallengeToken: decodeChallengeToken
   };
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
